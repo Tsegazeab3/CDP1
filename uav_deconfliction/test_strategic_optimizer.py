@@ -39,6 +39,13 @@ class TestStrategicOptimizer(unittest.TestCase):
             [   0.0, -100.0, 50.0, 0.0, 0.0, 0.0],
         ])
 
+    def test_sipp_planner(self):
+        """Tests Safe Interval Path Planning (Phillips & Likhachev ICRA '11)."""
+        res = self.optimizer.plan(self.starts, self.goals, method="sipp")
+        self.assertEqual(res.trajectories.shape, (40, 4, 6))
+        self.assertGreater(res.min_separation_m, 2.0)
+        print(f"[SIPP Test]  Min separation: {res.min_separation_m:.2f} m | Compute: {res.compute_time_s:.2f} s")
+
     def test_d4orm_planner(self):
         result = self.optimizer.plan(self.starts, self.goals, method="d4orm", seed=42)
         self.assertEqual(result.method, "d4orm")
@@ -103,7 +110,7 @@ def run_ablation_comparison():
         [   0.0, -100.0, 50.0, 0.0, 0.0, 0.0],
     ])
 
-    methods = ["straight", "cem", "mppi", "d4orm"]
+    methods = ["straight", "sipp", "cem", "mppi", "d4orm"]
     print("\n" + "=" * 80)
     print("STRATEGIC DECONFLICTION ABLATION STUDY (4-UAV Intersection Benchmark)")
     print("=" * 80)

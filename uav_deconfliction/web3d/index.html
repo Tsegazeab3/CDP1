@@ -301,7 +301,7 @@
     </div>
     <div class="control-row">
       <label>Altitude Layer Planes & Rings</label>
-      <input type="checkbox" id="layer-planes" onchange="toggleAltitudeFeatures()">
+      <input type="checkbox" id="layer-planes" checked onchange="toggleAltitudeFeatures()">
     </div>
     <div class="control-row">
       <label>Vertical Altitude Scale / Mast</label>
@@ -311,22 +311,10 @@
       <label>Vertical Tolerance Bands (&plusmn;8m)</label>
       <input type="checkbox" id="layer-bands" onchange="toggleAltitudeFeatures()">
     </div>
-    <div class="control-row">
-      <label>Corridor Tubes (Cylinders)</label>
-      <input type="checkbox" id="layer-tubes" checked onchange="toggleAltitudeFeatures()">
-    </div>
-    <div class="control-row">
-      <label>Corridor Wireframe & Arrows</label>
-      <input type="checkbox" id="layer-arrows" checked onchange="toggleAltitudeFeatures()">
-    </div>
 
-    <div class="panel-section-title" style="margin-top: 14px;">UAV Dynamics Layers</div>
+    <div class="panel-section-title" style="margin-top: 14px;">UAV Dynamics & Safety Layers</div>
     <div class="control-row">
-      <label>Airspace Corridors Master</label>
-      <input type="checkbox" id="layer-corridors" checked onchange="toggleLayers()">
-    </div>
-    <div class="control-row">
-      <label>Safety Protective Spheres (25m)</label>
+      <label>Safety Protective Spheres (Bubble)</label>
       <input type="checkbox" id="layer-bubbles" checked onchange="toggleLayers()">
     </div>
     <div class="control-row">
@@ -334,18 +322,22 @@
       <input type="checkbox" id="layer-vectors" checked onchange="toggleLayers()">
     </div>
     <div class="control-row">
-      <label>Flight Path 3D Ribbons</label>
+      <label>Strategic Trajectory 3D Ribbons</label>
       <input type="checkbox" id="layer-ribbons" checked onchange="toggleLayers()">
     </div>
 
     <div class="panel-section-title" style="margin-top: 14px;">Strategic Deconfliction Algorithm</div>
     <select id="select-strategic-algo" class="hud-select" onchange="changeStrategicAlgorithm(this.value)" style="width: 100%; background: #0f172a; color: #38bdf8; border: 1px solid #38bdf8; padding: 6px 8px; border-radius: 4px; font-family: monospace; font-size: 11px; margin-bottom: 6px;">
-      <option value="d4orm" selected>D4orm (Diffusion Denoising) [T-RO '26]</option>
-      <option value="sipp">SIPP (Corridor Network)</option>
-      <option value="mppi">MPPI (Path Integral Sampling)</option>
-      <option value="cem">CEM (Cross-Entropy Method)</option>
-      <option value="straight">Straight-Line (Uncoordinated Baseline)</option>
+      <option value="d4orm" selected>D4ORM (Diffusion Denoising) [Zhang et al., IEEE T-RO '26]</option>
+      <option value="sipp">SIPP (Safe Interval Path Planning) [Phillips & Likhachev, ICRA '11]</option>
+      <option value="mppi">MPPI (Path Integral Sampling) [Williams et al., IEEE T-RO '17]</option>
+      <option value="cem">CEM (Cross-Entropy Method) [de Boer et al., Ann. Oper. Res. '05]</option>
+      <option value="straight">Straight-Line (Uncoordinated Baseline) [ASTM F3548-21]</option>
     </select>
+    <div id="algo-research-note" style="font-size: 10px; color: #94a3b8; line-height: 1.4; padding: 6px 8px; background: rgba(15, 23, 42, 0.8); border-radius: 4px; border-left: 2px solid #38bdf8; margin-bottom: 10px;">
+      <b>Strategic Planner:</b> <span id="active-method-label" style="color: #38bdf8; font-weight: 600;">D4ORM (Diffusion Denoising)</span><br>
+      <span id="active-method-ref" style="color: #cbd5e1; font-size: 9.5px;">Paper: <i>Denoising Multi-Robot Trajectories</i> (Zhang et al., IEEE T-RO 2026)</span>
+    </div>
 
     <div class="panel-section-title" style="margin-top: 10px;">Sensor & Airspace Profile</div>
     <select id="select-sensor-profile" class="hud-select" onchange="changeSensorProfile(this.value)" style="width: 100%; background: #0f172a; color: #10b981; border: 1px solid #10b981; padding: 6px 8px; border-radius: 4px; font-family: monospace; font-size: 11px; margin-bottom: 6px;">
@@ -604,19 +596,38 @@
       group.add(vCmdArrow);
       group.add(vActArrow);
 
-      // 3D Waypoint Beacon (Pulsating ring + vertical beam)
+      // 3D Destination Beacon & Rings (Concentric rotating target rings + light pillar)
       const wpGroup = new THREE.Group();
-      const wpRingGeo = new THREE.RingGeometry(6.0, 7.5, 24);
-      const wpRingMat = new THREE.MeshBasicMaterial({ color: colorHex, side: THREE.DoubleSide, transparent: true, opacity: 0.85 });
+      wpGroup.visible = true;
+
+      // Outer Destination Ring (Rotating at cruise altitude)
+      const wpRingGeo = new THREE.RingGeometry(5.5, 7.5, 32);
+      const wpRingMat = new THREE.MeshBasicMaterial({ color: colorHex, side: THREE.DoubleSide, transparent: true, opacity: 0.95 });
       const wpRing = new THREE.Mesh(wpRingGeo, wpRingMat);
       wpRing.rotation.x = Math.PI / 2;
       wpGroup.add(wpRing);
 
-      const wpBeamGeo = new THREE.CylinderGeometry(0.25, 0.25, 120, 8);
-      const wpBeamMat = new THREE.MeshBasicMaterial({ color: colorHex, transparent: true, opacity: 0.25 });
+      // Inner Concentric Reticle Ring
+      const wpInnerRingGeo = new THREE.RingGeometry(2.0, 3.5, 24);
+      const wpInnerRing = new THREE.Mesh(wpInnerRingGeo, wpRingMat);
+      wpInnerRing.rotation.x = Math.PI / 2;
+      wpGroup.add(wpInnerRing);
+
+      // Ground Landing Pad Ring
+      const groundPadGeo = new THREE.RingGeometry(4.0, 7.0, 32);
+      const groundPadMat = new THREE.MeshBasicMaterial({ color: colorHex, side: THREE.DoubleSide, transparent: true, opacity: 0.75 });
+      const groundPad = new THREE.Mesh(groundPadGeo, groundPadMat);
+      groundPad.rotation.x = Math.PI / 2;
+      groundPad.position.y = 0.3;
+      wpGroup.add(groundPad);
+
+      // Vertical Light Pillar connecting ground to flight levels
+      const wpBeamGeo = new THREE.CylinderGeometry(0.35, 0.35, 140, 16);
+      const wpBeamMat = new THREE.MeshBasicMaterial({ color: colorHex, transparent: true, opacity: 0.3, depthWrite: false });
       const wpBeam = new THREE.Mesh(wpBeamGeo, wpBeamMat);
-      wpBeam.position.y = 60;
+      wpBeam.position.y = 70;
       wpGroup.add(wpBeam);
+
       scene.add(wpGroup);
 
       // Dotted Guidance Line from Drone to Active Waypoint
@@ -638,6 +649,7 @@
         trailLine: null,
         wpGroup: wpGroup,
         wpRing: wpRing,
+        wpInnerRing: wpInnerRing,
         leadLine: leadLine,
       };
     }
@@ -740,11 +752,10 @@
         disc.userData = { isPlane: true };
         layerGroup.add(disc);
 
-        // 2. Concentric Airspace Rings (Hub = 110m, Perimeter = 260m, Airspace Boundary = 310m)
+        // 2. Concentric Airspace Rings (Perimeter = 260m, Airspace Boundary = 310m)
         const ringDefs = [
           { rInner: 38,    rOuter: 40,  opacity: 0.25 }, // Center core
-          { rInner: 108.5, rOuter: 110, opacity: 0.55 }, // Hub Entry/Exit Gates Ring
-          { rInner: 258.5, rOuter: 260, opacity: 0.70 }, // Perimeter Stations Ring
+          { rInner: 238.5, rOuter: 240, opacity: 0.70 }, // Perimeter Stations Ring
           { rInner: 308.5, rOuter: 310, opacity: 0.40 }, // Outer Airspace Ceiling Ring
         ];
         ringDefs.forEach(r => {
@@ -929,12 +940,9 @@
     function applyAltitudeFilter() {
       const showPlanes = document.getElementById('layer-planes') ? document.getElementById('layer-planes').checked : true;
       const showMast = document.getElementById('layer-mast') ? document.getElementById('layer-mast').checked : true;
-      const showBands = document.getElementById('layer-bands') ? document.getElementById('layer-bands').checked : true;
-      const showTubes = document.getElementById('layer-tubes') ? document.getElementById('layer-tubes').checked : true;
-      const showArrows = document.getElementById('layer-arrows') ? document.getElementById('layer-arrows').checked : true;
-      const showCorridorsMaster = document.getElementById('layer-corridors') ? document.getElementById('layer-corridors').checked : true;
+      const showBands = document.getElementById('layer-bands') ? document.getElementById('layer-bands').checked : false;
 
-      // 1. Layer Planes & Bands
+      // 1. Layer Planes & Rings
       Object.entries(layerGroups).forEach(([altStr, group]) => {
         const alt = parseFloat(altStr);
         const matchesFilter = (selectedAltitudeFilter === 'all') ||
@@ -957,50 +965,17 @@
         altitudeMastGroup.visible = showMast;
       }
 
-      // 3. Corridor Tubes & Edges
-      Object.entries(corridorEdgeMeshes).forEach(([key, mesh]) => {
-        if (!mesh) return;
-        const alt = mesh.userData.alt_m || 90;
-        const isTube = !key.includes('_wire') && !key.includes('_arrow');
-        const isWire = key.includes('_wire');
-        const isArrow = key.includes('_arrow');
-
-        const matchesFilter = (selectedAltitudeFilter === 'all') ||
-          (selectedAltitudeFilter === '90' && alt <= 95) ||
-          (selectedAltitudeFilter === '105' && alt > 95);
-
-        if (!showCorridorsMaster || !matchesFilter) {
-          mesh.visible = false;
-        } else {
-          if (isTube) {
-            mesh.visible = showTubes;
-          } else if (isWire || isArrow) {
-            mesh.visible = showArrows;
-          }
-        }
-      });
-
-      // 4. Corridor Nodes
-      Object.entries(corridorNodeMeshes).forEach(([id, mesh]) => {
-        if (!mesh) return;
-        const alt = mesh.userData.alt_m || 90;
-        const matchesFilter = (selectedAltitudeFilter === 'all') ||
-          (selectedAltitudeFilter === '90' && alt <= 95) ||
-          (selectedAltitudeFilter === '105' && alt > 95);
-
-        mesh.visible = showCorridorsMaster && matchesFilter;
-      });
-
-      // 5. Update UAV Visibility based on filter
+      // 3. Update UAV Visibility based on filter
       Object.values(uavs).forEach(u => {
         const uavAlt = u.currentAltitude || 90;
         const matchesFilter = (selectedAltitudeFilter === 'all') ||
           (selectedAltitudeFilter === '90' && uavAlt <= 97.5) ||
           (selectedAltitudeFilter === '105' && uavAlt > 97.5);
 
+        const showRibbons = document.getElementById('layer-ribbons') ? document.getElementById('layer-ribbons').checked : true;
         if (matchesFilter) {
           u.mesh.visible = true;
-          if (u.trailLine) u.trailLine.visible = document.getElementById('layer-ribbons').checked;
+          if (u.trailLine) u.trailLine.visible = showRibbons;
           if (u.leadLine) u.leadLine.visible = true;
           if (u.wpGroup) u.wpGroup.visible = true;
         } else {
@@ -1013,102 +988,8 @@
     }
 
     function renderCorridorGraph(data) {
-      if (!data || !data.edges) return;
-
-      // --- Draw/update edge tubes ---
-      data.edges.forEach(edge => {
-        const from = nedToThree(edge.from.x, edge.from.y, edge.from.z);
-        const to   = nedToThree(edge.to.x,   edge.to.y,   edge.to.z);
-
-        // Direction and length
-        const dir = new THREE.Vector3().subVectors(to, from);
-        const length = dir.length();
-        if (length < 0.1) return;
-
-        const color = altitudeToColor(edge.alt_m);
-
-        if (!corridorEdgeMeshes[edge.id]) {
-          // Create tube along edge
-          const pipeRadius = data.pipe_radius || 3.5;
-          const mid = new THREE.Vector3().addVectors(from, to).multiplyScalar(0.5);
-          const geo = new THREE.CylinderGeometry(pipeRadius, pipeRadius, length, 12, 1, false);
-          const mat = new THREE.MeshBasicMaterial({
-            color: color,
-            transparent: true,
-            opacity: 0.22,
-            side: THREE.DoubleSide,
-          });
-          const tube = new THREE.Mesh(geo, mat);
-
-          // Align tube along direction
-          const axis = new THREE.Vector3(0, 1, 0);
-          const normDir = dir.clone().normalize();
-          const quaternion = new THREE.Quaternion().setFromUnitVectors(axis, normDir);
-          tube.setRotationFromQuaternion(quaternion);
-          tube.position.copy(mid);
-          tube.userData = { alt_m: edge.alt_m, edgeId: edge.id };
-          scene.add(tube);
-          corridorEdgeMeshes[edge.id] = tube;
-
-          // Wireframe outline on same tube
-          const wireMat = new THREE.MeshBasicMaterial({
-            color: color,
-            transparent: true,
-            opacity: 0.55,
-            wireframe: true,
-          });
-          const wireTube = new THREE.Mesh(geo.clone(), wireMat);
-          wireTube.setRotationFromQuaternion(quaternion);
-          wireTube.position.copy(mid);
-          wireTube.userData = { alt_m: edge.alt_m, edgeId: edge.id };
-          scene.add(wireTube);
-          corridorEdgeMeshes[edge.id + '_wire'] = wireTube;
-
-          // Directional arrow at midpoint
-          const normDir2 = normDir.clone();
-          const arrowHelper = new THREE.ArrowHelper(normDir2, mid, 20, color.getHex(), 8, 4);
-          arrowHelper.userData = { alt_m: edge.alt_m, edgeId: edge.id };
-          scene.add(arrowHelper);
-          corridorEdgeMeshes[edge.id + '_arrow'] = arrowHelper;
-        } else {
-          // Update color if altitude changed
-          corridorEdgeMeshes[edge.id].material.color.copy(color);
-          corridorEdgeMeshes[edge.id].userData.alt_m = edge.alt_m;
-          if (corridorEdgeMeshes[edge.id + '_wire']) {
-            corridorEdgeMeshes[edge.id + '_wire'].material.color.copy(color);
-            corridorEdgeMeshes[edge.id + '_wire'].userData.alt_m = edge.alt_m;
-          }
-          if (corridorEdgeMeshes[edge.id + '_arrow']) {
-            corridorEdgeMeshes[edge.id + '_arrow'].setColor(color.getHex());
-            corridorEdgeMeshes[edge.id + '_arrow'].userData.alt_m = edge.alt_m;
-          }
-        }
-      });
-
-      // --- Draw/update node spheres ---
-      data.nodes.forEach(node => {
-        const pos = nedToThree(node.x, node.y, node.z);
-        if (!corridorNodeMeshes[node.id]) {
-          const isHub = node.id.startsWith('HUB');
-          const geo = new THREE.SphereGeometry(isHub ? 6 : 9, 12, 8);
-          const mat = new THREE.MeshBasicMaterial({
-            color: isHub ? 0xffffff : 0xffd700,
-            transparent: true,
-            opacity: 0.75,
-          });
-          const sphere = new THREE.Mesh(geo, mat);
-          sphere.position.copy(pos);
-          sphere.userData = { alt_m: -node.z, nodeId: node.id };
-          scene.add(sphere);
-          corridorNodeMeshes[node.id] = sphere;
-        } else {
-          corridorNodeMeshes[node.id].position.copy(pos);
-          corridorNodeMeshes[node.id].userData.alt_m = -node.z;
-        }
-      });
-
-      // Apply current layer filter visibility immediately
-      applyAltitudeFilter();
+      // Corridors / Doors removed for open 3D airspace strategic deconfliction
+      return;
     }
 
     // Apply SIPP drone_plans overlay onto UAV telemetry cards (called from handleTelemetryTick)
@@ -1314,9 +1195,12 @@
           const wpx = goalY;
           const wpy = -goalZ;
           const wpz = -goalX;
+          u.wpGroup.visible = true;
           u.wpGroup.position.set(wpx, 0, wpz);
           u.wpRing.position.y = wpy;
+          if (u.wpInnerRing) u.wpInnerRing.position.y = wpy;
           u.wpRing.rotation.z += 0.03;
+          if (u.wpInnerRing) u.wpInnerRing.rotation.z -= 0.03;
 
           u.leadLine.geometry.setFromPoints([
             new THREE.Vector3(px, py, pz),
@@ -1329,10 +1213,14 @@
         updateTrail(u, new THREE.Vector3(px, py, pz));
       });
 
-      // Update Global Status Badge
+      // Update Global Status Badge & Console Conflict Alert
       const badge = document.getElementById('global-status-badge');
       if (anyConflictGlobal) {
         badge.className = 'status-badge conflict';
+        if (Math.random() < 0.1) {
+          const inConflictUAVs = activeList.filter(u => u.in_conflict);
+          console.warn(`🚨 [CONFLICT ALERT] Active Airspace Separation Violation!`, inConflictUAVs.map(u => `${u.id} (min_traffic_dist: ${u.min_dist_to_traffic.toFixed(2)}m)`));
+        }
       } else {
         badge.className = 'status-badge';
       }
@@ -1479,20 +1367,42 @@
       const btn = document.getElementById(`btn-mode-${mode}`);
       if (btn) btn.classList.add('active');
 
+      const seed = (mode === 'random') ? Math.floor(Math.random() * 1000000) : 42;
+      console.log(`[ACTION LOG] 🔀 Switched scenario mode to: ${mode} (seed: ${seed})`);
+
       fetch('/api/scenario_mode', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ mode: mode }),
-      }).then(() => {
+        body: JSON.stringify({ mode: mode, seed: seed }),
+      })
+      .then(res => res.json())
+      .then(data => {
+        console.log('[ACTION LOG] 🔀 Scenario mode updated:', data);
         fetchStrategicTrajectories();
-      });
+      })
+      .catch(err => console.error('Mode change failed:', err));
     }
 
     function randomizeDestinations() {
-      setScenarioMode('random');
-      fetch('/api/randomize', { method: 'POST' }).then(() => {
+      document.querySelectorAll('#scenario-mode-buttons .hud-btn').forEach(b => b.classList.remove('active'));
+      const rBtn = document.getElementById('btn-mode-random');
+      if (rBtn) rBtn.classList.add('active');
+      currentScenarioMode = 'random';
+
+      const seed = Math.floor(Math.random() * 1000000);
+      console.log(`[ACTION LOG] 🎲 Triggering Randomize Destinations with seed ${seed}`);
+
+      fetch('/api/randomize', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ seed: seed })
+      })
+      .then(res => res.json())
+      .then(data => {
+        console.log('[ACTION LOG] 🎲 Randomize complete:', data);
         fetchStrategicTrajectories();
-      });
+      })
+      .catch(err => console.error('Randomize failed:', err));
     }
 
     function togglePause() {
@@ -1508,9 +1418,147 @@
     let currentStrategicMethod = 'd4orm';
     let currentSensorProfile = 'UWB';
     const strategicPathMeshes = {}; // drone_id -> THREE.Line
+    const destinationMeshes = {};   // drone_id -> THREE.Group (Vertiport landing pad & beacon)
+
+    function updateDestinationMarkers(trajectories) {
+      if (!trajectories) return;
+
+      const currentIds = new Set(trajectories.map(t => t.drone_id));
+      Object.keys(destinationMeshes).forEach(id => {
+        if (!currentIds.has(id)) {
+          scene.remove(destinationMeshes[id]);
+          delete destinationMeshes[id];
+        }
+      });
+
+      trajectories.forEach(t => {
+        const dest = t.destination;
+        if (!dest || dest.three_x === undefined) return;
+
+        let group = destinationMeshes[t.drone_id];
+        const col = uavColorPalette[t.drone_id] || (t.color ? parseInt(t.color.replace('#', '0x')) : 0x00e5ff);
+
+        if (!group) {
+          group = new THREE.Group();
+
+          // 1. Glowing ground landing pad
+          const padGeo = new THREE.RingGeometry(4.0, 7.5, 32);
+          const padMat = new THREE.MeshBasicMaterial({
+            color: col,
+            side: THREE.DoubleSide,
+            transparent: true,
+            opacity: 0.85,
+          });
+          const pad = new THREE.Mesh(padGeo, padMat);
+          pad.rotation.x = Math.PI / 2;
+          pad.position.y = 0.3;
+          group.add(pad);
+
+          // Inner solid core
+          const coreGeo = new THREE.CircleGeometry(2.5, 24);
+          const coreMat = new THREE.MeshBasicMaterial({ color: col, side: THREE.DoubleSide });
+          const coreDot = new THREE.Mesh(coreGeo, coreMat);
+          coreDot.rotation.x = Math.PI / 2;
+          coreDot.position.y = 0.35;
+          group.add(coreDot);
+
+          // 2. Translucent vertical beacon pillar
+          const pillarGeo = new THREE.CylinderGeometry(0.5, 0.5, 1, 16);
+          const pillarMat = new THREE.MeshBasicMaterial({
+            color: col,
+            transparent: true,
+            opacity: 0.28,
+            depthWrite: false,
+          });
+          const pillar = new THREE.Mesh(pillarGeo, pillarMat);
+          group.add(pillar);
+          group.userData.pillar = pillar;
+
+          // 3. Floating destination target reticle at cruise altitude
+          const reticleGeo = new THREE.RingGeometry(3.0, 5.0, 24);
+          const reticleMat = new THREE.MeshBasicMaterial({
+            color: col,
+            side: THREE.DoubleSide,
+            transparent: true,
+            opacity: 0.95,
+          });
+          const reticle = new THREE.Mesh(reticleGeo, reticleMat);
+          reticle.rotation.x = Math.PI / 2;
+          group.add(reticle);
+          group.userData.reticle = reticle;
+
+          // 4. Text Label Billboard
+          const canvas = document.createElement('canvas');
+          canvas.width = 256;
+          canvas.height = 72;
+          const ctx = canvas.getContext('2d');
+          ctx.fillStyle = 'rgba(6, 9, 14, 0.92)';
+          ctx.fillRect(0, 0, 256, 72);
+          ctx.strokeStyle = `#${col.toString(16).padStart(6, '0')}`;
+          ctx.lineWidth = 4;
+          ctx.strokeRect(3, 3, 250, 66);
+          ctx.font = 'bold 28px monospace';
+          ctx.fillStyle = '#ffffff';
+          ctx.textAlign = 'center';
+          ctx.textBaseline = 'middle';
+          ctx.fillText(`DEST ${t.drone_id}`, 128, 36);
+
+          const texture = new THREE.CanvasTexture(canvas);
+          const spriteMat = new THREE.SpriteMaterial({ map: texture, transparent: true });
+          const sprite = new THREE.Sprite(spriteMat);
+          sprite.scale.set(22, 6.2, 1);
+          group.add(sprite);
+          group.userData.sprite = sprite;
+
+          scene.add(group);
+          destinationMeshes[t.drone_id] = group;
+        }
+
+        // Place group at ground coordinates
+        group.position.set(dest.three_x, 0, dest.three_z);
+
+        // Adjust vertical pillar and top reticle
+        const alt = dest.three_y;
+        group.userData.pillar.scale.set(1, Math.max(1, alt), 1);
+        group.userData.pillar.position.y = alt / 2.0;
+
+        group.userData.reticle.position.y = alt;
+        group.userData.sprite.position.y = alt + 7.5;
+      });
+    }
+
+    const ALGO_RESEARCH_INFO = {
+      'd4orm': {
+        name: 'D4ORM (Diffusion Denoising Trajectory Optimizer)',
+        ref: 'Zhang, Okumura, Shankar, Prorok. "Denoising Multi-Robot Trajectories", IEEE Transactions on Robotics (T-RO), Sept 2026 / arXiv:2609.35651.'
+      },
+      'sipp': {
+        name: 'SIPP (Safe Interval Path Planning)',
+        ref: 'Phillips & Likhachev. "SIPP: Safe Interval Path Planning for Dynamic Environments", IEEE ICRA 2011; González et al., Aerospace 2025.'
+      },
+      'mppi': {
+        name: 'MPPI (Model Predictive Path Integral Control)',
+        ref: 'Williams et al. "Information-Theoretic Model Predictive Control", IEEE Transactions on Robotics (T-RO) 2017 & ICRA 2016.'
+      },
+      'cem': {
+        name: 'CEM (Cross-Entropy Method for Trajectory Optimization)',
+        ref: 'de Boer, Kroese, Mannor, Rubinstein. "A Tutorial on the Cross-Entropy Method", Annals of Operations Research 2005.'
+      },
+      'straight': {
+        name: 'Straight-Line (Uncoordinated Kinematic Baseline)',
+        ref: 'ASTM F3548-21: Standard Specification for UAS Traffic Management (UTM) Interoperability; baseline in Zhang et al. T-RO 2026.'
+      }
+    };
 
     function changeStrategicAlgorithm(method) {
       currentStrategicMethod = method;
+      const info = ALGO_RESEARCH_INFO[method];
+      if (info) {
+        const lbl = document.getElementById('active-method-label');
+        const ref = document.getElementById('active-method-ref');
+        if (lbl) lbl.innerText = info.name;
+        if (ref) ref.innerHTML = `Paper: <i>${info.ref}</i>`;
+      }
       fetch('/api/set_strategic_method', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
@@ -1582,7 +1630,30 @@
               strategicPathMeshes[t.drone_id].geometry = geo;
               strategicPathMeshes[t.drone_id].computeLineDistances();
             }
+
+            // Immediately anchor destination ring right at the end of the planned trajectory
+            const col = uavColorPalette[t.drone_id] || (t.color ? parseInt(t.color.replace('#', '0x')) : 0x00e5ff);
+            if (!uavs[t.drone_id]) {
+              uavs[t.drone_id] = createQuadcopterMesh(col);
+              uavs[t.drone_id].id = t.drone_id;
+              scene.add(uavs[t.drone_id].mesh);
+            }
+            const u = uavs[t.drone_id];
+
+            const lastPt = (t.destination && t.destination.three_x !== undefined) ?
+              t.destination :
+              (t.points && t.points.length > 0 ? t.points[t.points.length - 1] : null);
+
+            if (lastPt && u.wpGroup) {
+              u.wpGroup.visible = true;
+              u.wpGroup.position.set(lastPt.three_x, 0, lastPt.three_z);
+              u.wpRing.position.y = lastPt.three_y;
+              if (u.wpInnerRing) u.wpInnerRing.position.y = lastPt.three_y;
+            }
           });
+
+          // Update 3D Destination Landing Pads and Target Beacons
+          updateDestinationMarkers(data.trajectories);
         })
         .catch(err => console.warn('Strategic trajectories fetch error:', err));
     }
@@ -1591,6 +1662,18 @@
     function animate() {
       requestAnimationFrame(animate);
       controls.update();
+
+      // Rotate destination target rings gently
+      Object.values(uavs).forEach(u => {
+        if (u.wpRing) u.wpRing.rotation.z += 0.02;
+        if (u.wpInnerRing) u.wpInnerRing.rotation.z -= 0.02;
+      });
+      Object.values(destinationMeshes).forEach(g => {
+        if (g.userData && g.userData.reticle) {
+          g.userData.reticle.rotation.z += 0.025;
+        }
+      });
+
       renderer.render(scene, camera);
     }
 
