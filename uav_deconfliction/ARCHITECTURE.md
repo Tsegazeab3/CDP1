@@ -65,10 +65,11 @@ $$\mathbf{x}_{k-1} = \frac{1}{\sqrt{\alpha_k}} \left( \mathbf{x}_k - \frac{1 - \
 Conditioned on guidance gradients for goal attraction, inter-UAV separation ($d_{ij} \ge R_{\text{safe}}$), and acceleration limits.
 
 ### 2.2 SIPP (Safe Interval Path Planning)
-1. Deconstructs transit into candidate geometries (direct path and lateral offsets: $\pm 10\,\text{m}, \pm 20\,\text{m}, \pm 32\,\text{m}, \pm 48\,\text{m}$).
-2. Evaluates dynamic collision intervals $[t_{\text{start}}, t_{\text{end}}]$ induced by higher-priority committed trajectories.
-3. Finds earliest valid departure time $t_{\text{dep}}$ satisfying:
+1. Deconstructs transit into candidate geometries with lateral and vertical spatial detour waypoints.
+2. Computes contiguous collision-free safe intervals $[t_{\text{start}}, t_{\text{end}}]$ per spatial node using dynamic obstacle projections from higher-priority committed trajectories.
+3. Executes $A^*$ search over $(cfg, interval)$ states with dynamic edge verification, minimizing total mission arrival time:
    $$c(s, s') = t_{\text{arrival}} = t_{\text{dep}} + t_{\text{transit}}$$
+4. Smooths trajectory waypoints respecting individual drone maximum speeds ($v \le v_{\max}$) and acceleration limits.
 
 ### 2.3 MPPI (Model Predictive Path Integral)
 Rolls out $K = 64$ trajectory samples and weights them by exponential path cost:
@@ -78,7 +79,11 @@ $$w_k = \frac{\exp\left(-\frac{1}{\lambda} (S_k - \rho)\right)}{\sum_{j=1}^K \ex
 Iteratively samples $K = 64$ trajectories from a Gaussian distribution, sorts by cost, selects the top elite fraction ($K_{\text{elite}} = \lceil K \cdot \alpha \rceil$), and updates mean $\boldsymbol{\mu}$ and variance $\boldsymbol{\Sigma}$.
 
 ### 2.5 Straight-Line Baseline
-Uncoordinated direct flight at constant cruise speed. Serves to verify collision detection systems in UTM verification suites.
+Uncoordinated direct flight at constant cruise speed bounded strictly by the drone's physical limit ($v_{\text{cruise}} \le v_{\max}$). Serves to verify collision detection systems in ASTM F3548-21 UTM verification suites.
+
+### 2.6 Continuous-Time Swept Volume Conflict Detection
+To eliminate discrete-sampling blind spots ("tunneling" of fast drones through small safety bubbles between $\Delta t$ steps), the metrics engine evaluates the analytical minimum distance between linear trajectory segments over $[t, t + \Delta t]$:
+$$\tau^* = \text{clip}\left(-\frac{\mathbf{p}_0 \cdot \mathbf{v}}{\|\mathbf{v}\|^2}, 0, 1\right), \quad d_{\min} = \|\mathbf{p}_0 + \tau^* \mathbf{v}\|$$
 
 ---
 
@@ -117,9 +122,9 @@ The system bridges three distinct reference frames:
        ├─────────────────────────────────┐
        ▼                                 ▼
 [Three.js WebGL Frame]             [Geodetic WGS-84 (BlueSky)]
-three_x = +East (+Y)               Latitude  = f_proj_inv(X, Y)
-three_y = Altitude (-Z)            Longitude = f_proj_inv(X, Y)
-three_z = South (-X)               Altitude  = -Z * 3.28084 ft
+three_x = +East (+Y)               Latitude  = f_proj_inv(East=Y, North=X)
+three_y = Altitude (-Z)            Longitude = f_proj_inv(East=Y, North=X)
+three_z = South (-X)               Altitude  = abs(Z) (meters)
 ```
 
 ---

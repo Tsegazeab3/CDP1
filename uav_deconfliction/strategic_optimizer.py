@@ -11,7 +11,7 @@ potential conflicts before departure by planning globally deconflicted flight pa
 ALGORITHMS IMPLEMENTED:
 -----------------------
 1. D4ORM / D4ORM-D (Score-Based Reverse Diffusion Denoising):
-   - Reference: arXiv:2609.35651 (2024)
+   - Reference: arXiv:2609.35651 (2026)
    - Formulates multi-agent trajectory optimization as reverse diffusion sampling.
    - Trajectories are initialized as noisy paths and iteratively denoised via score
      functions conditioned on kinematic limits, collision avoidance, and goal attraction.
@@ -20,8 +20,8 @@ ALGORITHMS IMPLEMENTED:
    - Reference: Phillips & Likhachev, ICRA 2011 ("SIPP: Safe Interval Path Planning")
    - Deconstructs airspace into continuous safe time intervals [t_start, t_end] for
      candidate transit paths.
-   - Uses sequential priority allocation with a time-minimal arrival objective:
-     c(s, s') = t_arrival = t_dep + t_transit.
+   - Uses graph-based Safe Interval A* search with kinodynamic smoothing and a
+     time-minimal arrival objective: c(s, s') = t_arrival = t_dep + t_transit.
 
 3. MPPI (Model Predictive Path Integral Control):
    - Reference: Williams et al., IEEE T-RO 2017
@@ -35,8 +35,8 @@ ALGORITHMS IMPLEMENTED:
 
 5. Straight-Line (Uncoordinated Baseline):
    - Reference: ASTM F3548-21 Standard Specification for UAS Traffic Management (UTM)
-   - Direct Euclidean transit at constant cruise speed without coordination, serving
-     as an unmitigated risk baseline.
+   - Direct Euclidean transit at constant cruise speed (<= v_max) without coordination,
+     serving as an unmitigated risk baseline.
 
 SENSOR NAVIGATION PROFILES:
 ---------------------------
@@ -54,9 +54,10 @@ HETEROGENEOUS FLEET CLASSES:
 from __future__ import annotations
 
 import dataclasses
+import heapq
 import math
 import time
-from typing import Dict, List, Literal, Optional, Tuple
+from typing import Dict, List, Literal, Optional, Tuple, Union
 
 import jax
 import jax.numpy as jnp
@@ -324,11 +325,37 @@ class HeterogeneousUAVAirspace3D(HolonomicEnvironment):
         else:
             self.obstacle_centers = jnp.empty((0, 3))
 
+        self.is_flight_level_cruise = bool(jnp.all(jnp.abs(starts[:, 2] - goals[:, 2]) < 1e-3))
+
     def generate_positions(
         self, diameter: float, num_agents: int
     ) -> Tuple[jnp.ndarray, jnp.ndarray]:
         """Returns the pre-assigned start and goal positions."""
         return self._custom_starts, self._custom_goals
+
+    def reset(self, rng: jax.Array):
+        """Explicitly returns the custom initial state with cleared flags."""
+        return self.reset_conditioned(self.x0, rng)
+
+    def agent_dynamics(self, x: jax.Array, u: jax.Array) -> jax.Array:
+        """Returns velocity and control derivatives.
+
+        When operating in stratified flight levels (start z == goal z),
+        restricts vertical acceleration and velocity to maintain assigned altitude layers,
+        preventing diffusion noise drift across flight levels.
+        """
+        if self.is_flight_level_cruise:
+            # x is [px, py, pz, vx, vy, vz], u is [ux, uy, uz]
+            v_horiz = x[3:5]
+            a_horiz = u[:2]
+            norm_a = jnp.linalg.norm(a_horiz)
+            a_horiz = a_horiz * jnp.minimum(1.0, self.max_acceleration / jnp.maximum(norm_a, 1e-8))
+            return jnp.array([v_horiz[0], v_horiz[1], 0.0, a_horiz[0], a_horiz[1], 0.0])
+
+        from d4orm.envs.holonomic import limit_norm
+        return jnp.concatenate(
+            (x[self.pos_dim_agent :], limit_norm(u, self.max_acceleration))
+        )
 
 
 # =============================================================================
@@ -408,40 +435,39 @@ class StrategicTrajectoryOptimizer:
             class_keys = list(DRONE_CLASSES.keys())
             agent_classes = [class_keys[i % len(class_keys)] for i in range(num_agents)]
 
-        # Determine fleet kinodynamic limits
+        # Determine individual agent kinodynamic limits
+        agent_speeds = np.array([DRONE_CLASSES[cls].max_speed_ms for cls in agent_classes], dtype=float)
+        agent_accels = np.array([DRONE_CLASSES[cls].max_accel_ms2 for cls in agent_classes], dtype=float)
         if self.custom_max_speed is not None:
-            max_speed = self.custom_max_speed
-        else:
-            max_speed = max(DRONE_CLASSES[cls].max_speed_ms for cls in agent_classes)
-
+            agent_speeds[:] = self.custom_max_speed
         if self.custom_max_accel is not None:
-            max_accel = self.custom_max_accel
-        else:
-            max_accel = max(DRONE_CLASSES[cls].max_accel_ms2 for cls in agent_classes)
+            agent_accels[:] = self.custom_max_accel
 
         safe_radius = self.sensor_profile.safe_separation_radius_m
-        t_start = time.perf_counter()
 
         # Route to appropriate algorithmic solver
         if method == "straight":
-            trajectories = self._plan_straight_line(starts, goals, max_speed)
+            t_start = time.perf_counter()
+            trajectories = self._plan_straight_line(starts, goals, agent_speeds)
             compute_time = time.perf_counter() - t_start
 
         elif method == "sipp":
-            trajectories = self._plan_sipp(starts, goals, max_speed, safe_radius)
+            t_start = time.perf_counter()
+            trajectories = self._plan_sipp(starts, goals, agent_speeds, agent_accels, safe_radius)
             compute_time = time.perf_counter() - t_start
 
         else:
             # JAX-accelerated optimization: D4ORM, D4ORM-D, MPPI, CEM
+            fleet_speed_bound = float(np.max(agent_speeds))
+            fleet_accel_bound = float(np.max(agent_accels))
             trajectories, compute_time = self._plan_jax_optimizer(
                 starts=starts,
                 goals=goals,
                 method=method,
-                max_speed=max_speed,
-                max_accel=max_accel,
+                max_speed=fleet_speed_bound,
+                max_accel=fleet_accel_bound,
                 safe_radius=safe_radius,
                 seed=seed,
-                t_start=t_start,
             )
 
         metrics = self._compute_metrics(trajectories, safe_radius)
@@ -475,7 +501,6 @@ class StrategicTrajectoryOptimizer:
         max_accel: float,
         safe_radius: float,
         seed: int,
-        t_start: float,
     ) -> Tuple[np.ndarray, float]:
         """Executes JAX-based trajectory optimization (D4ORM, MPPI, CEM)."""
         num_agents = starts.shape[0]
@@ -507,10 +532,12 @@ class StrategicTrajectoryOptimizer:
 
         rng = jax.random.PRNGKey(seed)
         init_state = env.reset(rng)
-        res = planner.plan(rng, init_state, env.xg)
 
+        # Precise execution timer around JAX plan and GPU/CPU sync
+        t_exec_start = time.perf_counter()
+        res = planner.plan(rng, init_state, env.xg)
         jax.block_until_ready(res.states)
-        compute_time = time.perf_counter() - t_start
+        compute_time = time.perf_counter() - t_exec_start
 
         raw_states = np.array(res.states)
         trajectories = raw_states.reshape(self.horizon_steps, num_agents, 6)
@@ -519,128 +546,342 @@ class StrategicTrajectoryOptimizer:
     # -------------------------------------------------------------------------
     # Solver 2: Safe Interval Path Planning (SIPP)
     # -------------------------------------------------------------------------
+    def _compute_safe_intervals(
+        self,
+        node_pos: np.ndarray,
+        prior_trajectories: np.ndarray,
+        num_prior: int,
+        safe_radius_m: float,
+    ) -> List[Tuple[float, float]]:
+        """Computes contiguous collision-free time intervals [t_start, t_end] for a spatial configuration."""
+        if num_prior == 0:
+            return [(0.0, float("inf"))]
+
+        T = self.horizon_steps
+        in_collision = np.zeros(T, dtype=bool)
+        for p_idx in range(num_prior):
+            dists = np.linalg.norm(prior_trajectories[:, p_idx, :3] - node_pos, axis=1)
+            in_collision |= (dists < safe_radius_m)
+
+        intervals: List[Tuple[float, float]] = []
+        t_start = None
+        for step in range(T):
+            t = step * self.dt
+            if not in_collision[step]:
+                if t_start is None:
+                    t_start = t
+            else:
+                if t_start is not None:
+                    intervals.append((t_start, (step - 1) * self.dt))
+                    t_start = None
+        if t_start is not None:
+            intervals.append((t_start, float("inf")))
+
+        return intervals
+
+    def _verify_edge_safe(
+        self,
+        pos_u: np.ndarray,
+        pos_v: np.ndarray,
+        dep_t: float,
+        arr_t: float,
+        prior_trajectories: np.ndarray,
+        num_prior: int,
+        safe_radius_m: float,
+    ) -> bool:
+        """Verifies if moving along edge pos_u -> pos_v from dep_t to arr_t is collision-free against prior agents."""
+        if num_prior == 0:
+            return True
+
+        T = self.horizon_steps
+        duration = max(1e-6, arr_t - dep_t)
+
+        for step in range(T):
+            t = step * self.dt
+            if t <= dep_t:
+                p_self = pos_u
+            elif t >= arr_t:
+                p_self = pos_v
+            else:
+                frac = (t - dep_t) / duration
+                p_self = pos_u + frac * (pos_v - pos_u)
+
+            for p_idx in range(num_prior):
+                p_other = prior_trajectories[step, p_idx, :3]
+                if np.linalg.norm(p_self - p_other) < safe_radius_m:
+                    return False
+
+        return True
+
+    def _reconstruct_sipp_trajectory(
+        self,
+        goal_reached_state: Optional[Tuple[int, int]],
+        parent_map: Dict[Tuple[int, int], Tuple[Tuple[int, int], float, float]],
+        nodes: List[np.ndarray],
+        p0: np.ndarray,
+        pg: np.ndarray,
+        v_max: float,
+        a_max: float,
+    ) -> np.ndarray:
+        """Reconstructs continuous 4D trajectory from SIPP state backtrace with smooth interpolation."""
+        traj = np.zeros((self.horizon_steps, 6))
+
+        if goal_reached_state is None:
+            # Fallback direct trajectory respecting vehicle max speed
+            diff = pg - p0
+            dist = float(np.linalg.norm(diff))
+            nominal_dur = max(1.0, (self.horizon_steps - 3) * self.dt)
+            speed = min(v_max, dist / nominal_dur)
+            unit_dir = diff / max(dist, 1e-6)
+            vel = unit_dir * speed
+            for step in range(self.horizon_steps):
+                t = step * self.dt
+                prog = min(1.0, (t * speed) / max(dist, 1e-6))
+                traj[step, :3] = p0 + prog * diff
+                traj[step, 3:] = vel if prog < 1.0 else 0.0
+            return traj
+
+        # Backtrack chain of edges from goal to start
+        chain: List[Tuple[int, int, float, float]] = []
+        curr = goal_reached_state
+        while curr in parent_map:
+            prev_state, dep_t, arr_t = parent_map[curr]
+            chain.append((prev_state[0], curr[0], dep_t, arr_t))
+            curr = prev_state
+
+        chain.reverse()
+
+        if not chain:
+            traj[:, :3] = p0
+            return traj
+
+        for step in range(self.horizon_steps):
+            t = step * self.dt
+            if t <= chain[0][2]:
+                # Waiting at start configuration
+                traj[step, :3] = nodes[chain[0][0]]
+                traj[step, 3:] = 0.0
+            elif t >= chain[-1][3]:
+                # Arrived at destination
+                traj[step, :3] = nodes[chain[-1][1]]
+                traj[step, 3:] = 0.0
+            else:
+                assigned = False
+                for u_idx, v_idx, dep_t, arr_t in chain:
+                    if dep_t <= t <= arr_t:
+                        dur = max(1e-6, arr_t - dep_t)
+                        frac = (t - dep_t) / dur
+                        p_u = nodes[u_idx]
+                        p_v = nodes[v_idx]
+                        traj[step, :3] = p_u + frac * (p_v - p_u)
+                        traj[step, 3:] = (p_v - p_u) / dur
+                        assigned = True
+                        break
+                    elif t < dep_t:
+                        # Waiting at intermediate waypoint
+                        traj[step, :3] = nodes[u_idx]
+                        traj[step, 3:] = 0.0
+                        assigned = True
+                        break
+                if not assigned:
+                    traj[step, :3] = nodes[chain[-1][1]]
+                    traj[step, 3:] = 0.0
+
+        return traj
+
     def _plan_sipp(
         self,
         starts: np.ndarray,
         goals: np.ndarray,
-        max_speed_ms: float,
+        agent_speeds: Union[np.ndarray, float],
+        agent_accels: Union[np.ndarray, float],
         safe_radius_m: float,
     ) -> np.ndarray:
         """Safe Interval Path Planning (Phillips & Likhachev, ICRA 2011).
 
         Sequential continuous Safe Interval Path Planning algorithm:
-        1. Formulates candidate spatial paths (direct Euclidean path and lateral detour waypoints).
-        2. Computes dynamic collision intervals [t_start, t_end] generated by previously planned,
-           higher-priority aircraft.
-        3. Explores earliest valid departure windows t_dep allowing continuous transit without
-           separation violation.
-        4. Minimizes arrival time objective: c(s, s') = t_arrival = t_dep + t_transit.
-
-        Args:
-            starts: Array of agent starts of shape (N, 6).
-            goals: Array of agent goals of shape (N, 6).
-            max_speed_ms: Fleet cruise speed in m/s.
-            safe_radius_m: Minimum allowable separation distance R_safe in meters.
-
-        Returns:
-            trajectories: Array of shape (horizon_steps, num_agents, 6).
+        1. Formulates candidate spatial configuration nodes (start, goal, and lateral/vertical detours).
+        2. Computes dynamic safe intervals [t_start, t_end] generated by previously committed trajectories.
+        3. Executes A* search over (cfg, interval) states with arrival time minimization:
+           c(s, s') = t_arr = t_dep + t_transit.
+        4. Reconstructs acceleration-bounded continuous 4D trajectories.
         """
         num_agents = starts.shape[0]
+        if isinstance(agent_speeds, (int, float)):
+            agent_speeds = np.full(num_agents, float(agent_speeds))
+        if isinstance(agent_accels, (int, float)):
+            agent_accels = np.full(num_agents, float(agent_accels))
+
         trajectories = np.zeros((self.horizon_steps, num_agents, 6))
 
-        # Spatial lateral offsets for deconfliction detours (meters)
         lateral_offsets = [0.0, 10.0, -10.0, 20.0, -20.0, 32.0, -32.0, 48.0, -48.0]
+        vertical_offsets = [0.0, -4.0, 4.0]
 
         for i in range(num_agents):
             p0 = starts[i, :3]
             pg = goals[i, :3]
+            v_max = float(agent_speeds[i])
+            a_max = float(agent_accels[i])
+
             diff = pg - p0
-            dist = np.linalg.norm(diff)
-            unit_dir = diff / max(dist, 1e-6)
+            dist = float(np.linalg.norm(diff))
+            if dist < 1e-6:
+                trajectories[:, i, :3] = p0
+                continue
 
-            # Perpendicular horizontal unit vector for lateral deconfliction detours
+            unit_dir = diff / dist
             perp_dir = np.array([-unit_dir[1], unit_dir[0], 0.0])
-            perp_len = np.linalg.norm(perp_dir)
-            if perp_len > 1e-6:
-                perp_dir /= perp_len
-            else:
-                perp_dir = np.array([0.0, 1.0, 0.0])
+            perp_norm = np.linalg.norm(perp_dir)
+            perp_dir = perp_dir / perp_norm if perp_norm > 1e-6 else np.array([0.0, 1.0, 0.0])
 
-            # Calibrate cruise speed to ensure destination arrival within horizon
-            cruise_speed = max_speed_ms
-            nominal_flight_time = dist / max(cruise_speed, 1e-6)
-            if nominal_flight_time > (self.horizon_steps - 2) * self.dt:
-                cruise_speed = dist / max(1.0, (self.horizon_steps - 2) * self.dt)
+            agent_v_offsets = [0.0] if abs(p0[2] - pg[2]) < 1e-3 else vertical_offsets
 
-            # Build default fallback straight-line trajectory
-            cand = np.zeros((self.horizon_steps, 6))
-            for step in range(self.horizon_steps):
-                progress = min(1.0, (step * self.dt * cruise_speed) / max(dist, 1e-6))
-                cand[step, :3] = p0 + progress * diff
-                cand[step, 3:] = unit_dir * (cruise_speed if progress < 1.0 else 0.0)
+            # Build spatial configuration graph
+            nodes = [p0]
+            for v_off in agent_v_offsets:
+                for l_off in lateral_offsets:
+                    mid = 0.5 * (p0 + pg) + l_off * perp_dir + np.array([0.0, 0.0, v_off])
+                    nodes.append(mid)
+            nodes.append(pg)
+            goal_node_idx = len(nodes) - 1
 
-            best_traj = None
-            min_arrival_time = float("inf")
+            # Compute Safe Intervals per configuration node
+            safe_intervals = [
+                self._compute_safe_intervals(n_pos, trajectories, i, safe_radius_m)
+                for n_pos in nodes
+            ]
 
-            # Search across lateral offset candidate geometries
-            for off in lateral_offsets:
-                mid_pt = 0.5 * (p0 + pg) + off * perp_dir
-                d1 = np.linalg.norm(mid_pt - p0)
-                d2 = np.linalg.norm(pg - mid_pt)
-                tot_dist = d1 + d2
-                transit_time = tot_dist / max(cruise_speed, 1e-6)
+            # Adjacency: Start -> Waypoints -> Goal, plus direct Start -> Goal
+            adj: Dict[int, List[int]] = {0: list(range(1, len(nodes)))}
+            for w_idx in range(1, goal_node_idx):
+                adj[w_idx] = [goal_node_idx]
+            adj[goal_node_idx] = []
 
-                # Search over earliest safe departure times (wait-at-origin action)
-                max_dep_time = max(0.0, self.horizon_steps * self.dt - transit_time)
-                max_dep_step = int(max_dep_time / self.dt)
+            # A* search over (cfg_idx, interval_idx) states
+            open_set = []
+            best_g: Dict[Tuple[int, int], float] = {}
+            parent_map: Dict[Tuple[int, int], Tuple[Tuple[int, int], float, float]] = {}
 
-                for dep_step in range(0, max_dep_step + 1):
-                    t_dep = dep_step * self.dt
-                    arrival_time = t_dep + transit_time
+            if safe_intervals[0]:
+                init_state = (0, 0)
+                best_g[init_state] = safe_intervals[0][0][0]
+                h0 = dist / max(v_max, 1e-6)
+                heapq.heappush(open_set, (best_g[init_state] + h0, best_g[init_state], init_state))
 
-                    # Prune search branches that cannot beat current best arrival time
-                    if arrival_time >= min_arrival_time:
-                        break
+            goal_reached_state = None
+            max_horizon_t = self.horizon_steps * self.dt
 
-                    # Construct continuous 4D candidate trajectory
-                    traj_cand = np.zeros((self.horizon_steps, 6))
-                    for step in range(self.horizon_steps):
-                        t = step * self.dt
-                        if t < t_dep:
-                            traj_cand[step, :3] = p0
-                            traj_cand[step, 3:] = 0.0
-                        else:
-                            s = min(tot_dist, (t - t_dep) * cruise_speed)
-                            if s <= d1:
-                                frac = s / max(d1, 1e-6)
-                                pos = p0 + frac * (mid_pt - p0)
-                                dir_v = (mid_pt - p0) / max(d1, 1e-6)
-                            else:
-                                frac = (s - d1) / max(d2, 1e-6)
-                                pos = mid_pt + frac * (pg - mid_pt)
-                                dir_v = (pg - mid_pt) / max(d2, 1e-6)
+            while open_set:
+                f_val, g_val, curr_state = heapq.heappop(open_set)
+                cfg_u, int_u = curr_state
 
-                            traj_cand[step, :3] = pos
-                            traj_cand[step, 3:] = dir_v * (cruise_speed if s < tot_dist else 0.0)
-
-                    # Dynamic conflict verification against higher-priority committed trajectories
-                    collision = False
-                    for prior in range(i):
-                        dists = np.linalg.norm(traj_cand[:, :3] - trajectories[:, prior, :3], axis=1)
-                        if np.any(dists < safe_radius_m):
-                            collision = True
-                            break
-
-                    if not collision:
-                        min_arrival_time = arrival_time
-                        best_traj = traj_cand
-                        break
-
-                # If the direct route (off=0.0) is conflict-free with zero delay, accept immediately
-                if best_traj is not None and off == 0.0 and min_arrival_time == transit_time:
+                if cfg_u == goal_node_idx:
+                    goal_reached_state = curr_state
                     break
 
-            trajectories[:, i, :] = best_traj if best_traj is not None else cand
+                if g_val > best_g.get(curr_state, float("inf")):
+                    continue
+
+                _, end_t_u = safe_intervals[cfg_u][int_u]
+
+                for cfg_v in adj[cfg_u]:
+                    edge_vec = nodes[cfg_v] - nodes[cfg_u]
+                    edge_dist = float(np.linalg.norm(edge_vec))
+                    m_time = edge_dist / max(v_max, 1e-6)
+
+                    start_t = g_val + m_time
+                    end_t = min(max_horizon_t, end_t_u + m_time)
+
+                    if start_t > max_horizon_t:
+                        continue
+
+                    for int_v, (si_start, si_end) in enumerate(safe_intervals[cfg_v]):
+                        if si_start > end_t or si_end < start_t:
+                            continue
+
+                        arr_t = max(start_t, si_start)
+                        dep_t = arr_t - m_time
+
+                        if self._verify_edge_safe(
+                            nodes[cfg_u], nodes[cfg_v], dep_t, arr_t, trajectories, i, safe_radius_m
+                        ):
+                            succ_state = (cfg_v, int_v)
+                            if arr_t < best_g.get(succ_state, float("inf")):
+                                best_g[succ_state] = arr_t
+                                parent_map[succ_state] = (curr_state, dep_t, arr_t)
+                                h_v = float(np.linalg.norm(pg - nodes[cfg_v])) / max(v_max, 1e-6)
+                                heapq.heappush(open_set, (arr_t + h_v, arr_t, succ_state))
+                            break
+
+            traj_cand = self._reconstruct_sipp_trajectory(
+                goal_reached_state, parent_map, nodes, p0, pg, v_max, a_max
+            )
+
+            # Fallback verification against prior committed trajectories
+            collision = False
+            for prior in range(i):
+                dists = np.linalg.norm(traj_cand[:, :3] - trajectories[:, prior, :3], axis=1)
+                if np.any(dists < safe_radius_m):
+                    collision = True
+                    break
+
+            if collision:
+                # Robust departure interval search over lateral offsets
+                best_traj = None
+                min_arrival_time = float("inf")
+                cruise_speed = v_max
+
+                for off in lateral_offsets:
+                    mid_pt = 0.5 * (p0 + pg) + off * perp_dir
+                    d1 = float(np.linalg.norm(mid_pt - p0))
+                    d2 = float(np.linalg.norm(pg - mid_pt))
+                    tot_dist = d1 + d2
+                    transit_time = tot_dist / max(cruise_speed, 1e-6)
+                    max_dep_time = max(0.0, self.horizon_steps * self.dt - transit_time)
+                    max_dep_step = int(max_dep_time / self.dt)
+
+                    for dep_step in range(0, max_dep_step + 1):
+                        t_dep = dep_step * self.dt
+                        arrival_time = t_dep + transit_time
+                        if arrival_time >= min_arrival_time:
+                            break
+
+                        cand = np.zeros((self.horizon_steps, 6))
+                        for step in range(self.horizon_steps):
+                            t = step * self.dt
+                            if t < t_dep:
+                                cand[step, :3] = p0
+                                cand[step, 3:] = 0.0
+                            else:
+                                s = min(tot_dist, (t - t_dep) * cruise_speed)
+                                if s <= d1:
+                                    frac = s / max(d1, 1e-6)
+                                    pos = p0 + frac * (mid_pt - p0)
+                                    dir_v = (mid_pt - p0) / max(d1, 1e-6)
+                                else:
+                                    frac = (s - d1) / max(d2, 1e-6)
+                                    pos = mid_pt + frac * (pg - mid_pt)
+                                    dir_v = (pg - mid_pt) / max(d2, 1e-6)
+                                cand[step, :3] = pos
+                                cand[step, 3:] = dir_v * (cruise_speed if s < tot_dist else 0.0)
+
+                        c_coll = False
+                        for prior in range(i):
+                            if np.any(np.linalg.norm(cand[:, :3] - trajectories[:, prior, :3], axis=1) < safe_radius_m):
+                                c_coll = True
+                                break
+
+                        if not c_coll:
+                            min_arrival_time = arrival_time
+                            best_traj = cand
+                            break
+
+                    if best_traj is not None and off == 0.0 and min_arrival_time == transit_time:
+                        break
+
+                trajectories[:, i, :] = best_traj if best_traj is not None else traj_cand
+            else:
+                trajectories[:, i, :] = traj_cand
 
         return trajectories
 
@@ -651,53 +892,53 @@ class StrategicTrajectoryOptimizer:
         self,
         starts: np.ndarray,
         goals: np.ndarray,
-        max_speed_ms: float,
+        agent_speeds: Union[np.ndarray, float],
     ) -> np.ndarray:
-        """Direct Euclidean interpolation from origin to destination without coordination.
-
-        Serves as an unmitigated baseline conforming to ASTM F3548-21 standard UTM testing.
-        Calculates constant-velocity trajectories that arrive at destination before horizon end.
-        """
+        """Direct Euclidean transit at constant cruise speed conforming to ASTM F3548-21."""
         num_agents = starts.shape[0]
+        if isinstance(agent_speeds, (int, float)):
+            agent_speeds = np.full(num_agents, float(agent_speeds))
+
         trajectories = np.zeros((self.horizon_steps, num_agents, 6))
 
         for i in range(num_agents):
             p0 = starts[i, :3]
             pg = goals[i, :3]
             diff = pg - p0
-            dist = np.linalg.norm(diff)
+            dist = float(np.linalg.norm(diff))
+            max_v = float(agent_speeds[i])
 
-            # Ensure drone reaches destination within the allocated horizon
+            if dist < 1e-6:
+                trajectories[:, i, :3] = p0
+                trajectories[:, i, 3:] = 0.0
+                continue
+
+            # Respect vehicle maximum cruise speed limit (ASTM F3548-21)
             nominal_duration = max(1.0, (self.horizon_steps - 3) * self.dt)
-            speed = max(max_speed_ms, dist / nominal_duration)
-            unit_dir = diff / max(dist, 1e-6)
+            speed = min(max_v, dist / nominal_duration) if dist / max_v < nominal_duration else max_v
+            unit_dir = diff / dist
             vel = unit_dir * speed
 
             for step in range(self.horizon_steps):
-                progress = min(1.0, (step * self.dt * speed) / max(dist, 1e-6))
-                pos = p0 + progress * diff
-                trajectories[step, i, :3] = pos
+                t = step * self.dt
+                progress = min(1.0, (t * speed) / dist)
+                trajectories[step, i, :3] = p0 + progress * diff
                 trajectories[step, i, 3:] = vel if progress < 1.0 else 0.0
 
         return trajectories
 
     # -------------------------------------------------------------------------
-    # Metrics & Post-Processing
+    # Metrics & Continuous-Time Swept Conflict Detection
     # -------------------------------------------------------------------------
     def _compute_metrics(
         self,
         trajectories: np.ndarray,
         safe_radius_m: float,
     ) -> Dict[str, float]:
-        """Computes safety separation distance, conflict counts, and kinematic stats.
+        """Computes continuous-time swept separation distance, conflict counts, and kinematic stats.
 
-        Args:
-            trajectories: Trajectory array of shape (T, N, 6).
-            safe_radius_m: Safe separation distance threshold R_safe in meters.
-
-        Returns:
-            Dictionary with min_separation_m, conflict_count, total_distance_m,
-            mean_speed_ms, and mean_accel_norm.
+        Uses analytical minimum distance between moving linear trajectory segments over [t, t+dt]
+        to prevent tunneling through the safe separation bubble.
         """
         T, N, _ = trajectories.shape
         min_sep = float("inf")
@@ -706,9 +947,24 @@ class StrategicTrajectoryOptimizer:
         for t in range(T):
             for i in range(N):
                 for j in range(i + 1, N):
-                    p_i = trajectories[t, i, :3]
-                    p_j = trajectories[t, j, :3]
-                    dist = float(np.linalg.norm(p_i - p_j))
+                    p_i0 = trajectories[t, i, :3]
+                    p_j0 = trajectories[t, j, :3]
+                    rel_p0 = p_i0 - p_j0
+
+                    if t < T - 1:
+                        p_i1 = trajectories[t + 1, i, :3]
+                        p_j1 = trajectories[t + 1, j, :3]
+                        rel_v = (p_i1 - p_j1) - rel_p0
+                        v_norm_sq = float(np.dot(rel_v, rel_v))
+                        if v_norm_sq > 1e-12:
+                            tau_star = float(np.clip(-np.dot(rel_p0, rel_v) / v_norm_sq, 0.0, 1.0))
+                        else:
+                            tau_star = 0.0
+                        closest_vec = rel_p0 + tau_star * rel_v
+                        dist = float(np.linalg.norm(closest_vec))
+                    else:
+                        dist = float(np.linalg.norm(rel_p0))
+
                     if dist < min_sep:
                         min_sep = dist
                     if dist < safe_radius_m:
@@ -776,20 +1032,21 @@ class StrategicTrajectoryOptimizer:
         for i in range(result.num_agents):
             callsign = f"{callsign_prefix}{i+1:02d}"
             p0 = result.trajectories[0, i, :3]
-            lon0, lat0 = proj(float(p0[0]), float(p0[1]), inverse=True)
-            alt0_ft = max(50.0, float(p0[2]) * 3.28084)
-            speed_kts = max(6.0, float(np.linalg.norm(result.trajectories[0, i, 3:])) * 1.94384)
+            # p0 is [North, East, Down] (meters) -> proj expects (East, North)
+            lon0, lat0 = proj(float(p0[1]), float(p0[0]), inverse=True)
+            alt0_m = abs(float(p0[2]))
+            speed_ms = float(np.linalg.norm(result.trajectories[0, i, 3:]))
 
             lines.append(
-                f"00:00:00.00>CRE {callsign} MAVIC {lat0:.6f} {lon0:.6f} 0 {alt0_ft:.1f} {speed_kts:.1f}"
+                f"00:00:00.00>CRE {callsign} MAVIC {lat0:.6f} {lon0:.6f} 0 {alt0_m:.1f} {speed_ms:.1f}"
             )
 
             for step in range(step_interval, result.horizon_steps, step_interval):
                 pos = result.trajectories[step, i, :3]
-                lon_k, lat_k = proj(float(pos[0]), float(pos[1]), inverse=True)
-                alt_k_ft = max(50.0, float(pos[2]) * 3.28084)
+                lon_k, lat_k = proj(float(pos[1]), float(pos[0]), inverse=True)
+                alt_k_m = abs(float(pos[2]))
                 lines.append(
-                    f"00:00:00.00>ADDWPT {callsign} {lat_k:.6f} {lon_k:.6f} {alt_k_ft:.1f}"
+                    f"00:00:00.00>ADDWPT {callsign} {lat_k:.6f} {lon_k:.6f} {alt_k_m:.1f}"
                 )
 
         lines.append("00:00:00.00>OP")

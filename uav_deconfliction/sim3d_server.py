@@ -21,6 +21,8 @@ This server implements an end-to-end multi-layer UTM system for dense urban airs
    - Gated Intervention: Only activates when horizontal separation drops below the
      tactical safety margin (1.5 * R_safe), preserving optimal strategic flight paths
      during normal operations while guaranteeing collision-free reactive avoidance.
+   - Altitude-Clustered Partitioning: Groups proximate UAVs by dynamic vertical proximity
+     (|z_i - z_j| < 8m) avoiding boundary-rounding splits.
 
 3. LAYER 3: 6-DOF PHYSICAL MULTIROTOR AERODYNAMICS
    - High-fidelity physical integration with first-order motor lag (tau = 0.35s),
@@ -35,7 +37,7 @@ COORDINATE FRAMES & CONVENTIONS:
   * +Z: Down (meters, negative is altitude above ground level)
 - Three.js WebGL Visualization Frame:
   * three_x = +Y (East)
-  * three_y = -Z = abs(Z) (Altitude Up)
+  * three_y = -Z = abs(Z) (Altitude Up in meters)
   * three_z = -X (South / Inverted North)
 - Geodetic Frame (WGS-84):
   * Latitude, Longitude (degrees), Altitude MSL (meters) via Azimuthal Equidistant projection.
@@ -142,27 +144,28 @@ class Simulation3DCore:
         self.strategic_sipp = StrategicController(num_drones=10, wind_vector=self.physics.steady_wind)
         self.strategic_optimizer = StrategicTrajectoryOptimizer(
             sensor_profile_id=self.sensor_profile_id,
-            dt=0.45,
-            horizon_steps=80,
-            max_speed_ms=16.0,
-            max_accel_ms2=5.0,
+            dt=0.50,
+            horizon_steps=110,
+            max_speed_ms=None,  # Respect per-agent DRONE_CLASSES kinodynamic limits
+            max_accel_ms2=None,
             num_samples=64,
             num_diffuse_steps=20,
             max_iterations=5,
         )
         self.strategic_plan_result: Optional[StrategicPlanResult] = None
 
-        # UAV State Store & 4D Waypoint Sequences
+        # UAV State Store & 4D Waypoint Sequences (Stored in NED meters: t, x, y, z, vx, vy, vz)
         self.uavs: Dict[str, DynamicUAVState] = {}
         self.uav_classes: Dict[str, str] = {}
         self.uav_waypoint_routes: Dict[str, List[Tuple[float, float, float]]] = {}
-        self.uav_waypoints_4d: Dict[str, List[Tuple[float, float, float, float, float, float]]] = {}
+        self.uav_waypoints_4d: Dict[str, List[Tuple[float, float, float, float, float, float, float]]] = {}
 
-        # Simulation Loop Control & Thread Synchronization
+        # Simulation Loop Control & Thread Synchronization (Reentrant Lock to prevent self-deadlock)
         self.paused = False
         self.sim_time = 0.0
+        self.step_count = 0
         self.scenario_mode = "benchmark"
-        self.lock = threading.Lock()
+        self.lock = threading.RLock()
 
         # Initialize Default Airspace Scenario
         self.init_scenario(mode="benchmark")
@@ -180,10 +183,10 @@ class Simulation3DCore:
             self.deconflict_engine.radius = self.current_sensor_profile.safe_separation_radius_m
             self.strategic_optimizer = StrategicTrajectoryOptimizer(
                 sensor_profile_id=self.sensor_profile_id,
-                dt=0.45,
-                horizon_steps=80,
-                max_speed_ms=16.0,
-                max_accel_ms2=5.0,
+                dt=0.50,
+                horizon_steps=110,
+                max_speed_ms=None,  # Respect per-agent class limits
+                max_accel_ms2=None,
                 num_samples=64,
                 num_diffuse_steps=20,
                 max_iterations=5,
@@ -210,7 +213,7 @@ class Simulation3DCore:
     def init_scenario(
         self,
         num_drones: int = 10,
-        radius: float = 240.0,
+        radius: float = 160.0,  # 320m diameter, allowing slow drones (8m/s) to reach dest in 40s (< 55s horizon)
         mode: Optional[str] = None,
         seed: Optional[int] = None,
     ) -> None:
@@ -218,16 +221,15 @@ class Simulation3DCore:
 
         Args:
             num_drones: Fleet size (default: 10).
-            radius: Radius of the perimeter Vertiport circle in meters (240m -> 480m diameter).
+            radius: Radius of the perimeter Vertiport circle in meters (160m -> 320m diameter).
             mode: Scenario mode ("benchmark" for antipodal circle swap, "random" for random vertiports).
             seed: Random seed for deterministic reproducibility.
         """
-        if mode is not None:
-            self.scenario_mode = mode
+        target_mode = mode if mode is not None else self.scenario_mode
 
         drone_ids = [f"UAV-{i+1:02d}" for i in range(num_drones)]
         class_keys = ["SCOUT", "COURIER", "HEAVY_LIFT"]
-        self.uav_classes = {
+        new_uav_classes = {
             uid: class_keys[i % len(class_keys)] for i, uid in enumerate(drone_ids)
         }
 
@@ -235,19 +237,20 @@ class Simulation3DCore:
         goals_list = []
 
         effective_seed = seed if seed is not None else (
-            int(time.time() * 1000) % 1000000 if self.scenario_mode == "random" else 42
+            int(time.time() * 1000) % 1000000 if target_mode == "random" else 42
         )
-        print(f"\n[ACTION LOG] 🚀 Initializing Scenario | Mode: {self.scenario_mode.upper()} | Method: {self.strategic_method.upper()} | Seed: {effective_seed}")
+        print(f"\n[ACTION LOG] 🚀 Initializing Scenario | Mode: {target_mode.upper()} | Method: {self.strategic_method.upper()} | Seed: {effective_seed}")
 
         for i, uid in enumerate(drone_ids):
             angle = i * (2.0 * math.pi / num_drones)
-            # Flight Level Allocation: FL090 (90m) and FL105 (105m)
+            # Flight Level Allocation: FL090 (90m -> z = -90.0m NED) and FL105 (105m -> z = -105.0m NED)
             alt_m = 90.0 if (i % 2 == 0) else 105.0
+            ned_z = -alt_m
 
             start_x = radius * math.cos(angle)
             start_y = radius * math.sin(angle)
 
-            if self.scenario_mode == "random":
+            if target_mode == "random":
                 rng_gen = np.random.RandomState(effective_seed + i * 37)
                 dest_idx = int((i + rng_gen.randint(1, num_drones)) % num_drones)
                 dest_angle = dest_idx * (2.0 * math.pi / num_drones)
@@ -258,9 +261,9 @@ class Simulation3DCore:
                 goal_x = -start_x
                 goal_y = -start_y
 
-            starts_list.append([start_x, start_y, alt_m, 0.0, 0.0, 0.0])
-            goals_list.append([goal_x, goal_y, alt_m, 0.0, 0.0, 0.0])
-            print(f"[ACTION LOG]   {uid} ({self.uav_classes[uid]:<10}): Start=({start_x:6.1f}, {start_y:6.1f}) -> Dest=({goal_x:6.1f}, {goal_y:6.1f}) at FL{int(alt_m):03d}")
+            starts_list.append([start_x, start_y, ned_z, 0.0, 0.0, 0.0])
+            goals_list.append([goal_x, goal_y, ned_z, 0.0, 0.0, 0.0])
+            print(f"[ACTION LOG]   {uid} ({new_uav_classes[uid]:<10}): Start=({start_x:6.1f}, {start_y:6.1f}) -> Dest=({goal_x:6.1f}, {goal_y:6.1f}) at FL{int(alt_m):03d}")
 
         starts_arr = np.array(starts_list)
         goals_arr = np.array(goals_list)
@@ -269,8 +272,10 @@ class Simulation3DCore:
         opt_method = self.strategic_method if self.strategic_method in [
             "d4orm", "d4orm-d", "mppi", "cem", "sipp", "straight"
         ] else "d4orm"
-        agent_classes = [self.uav_classes[uid] for uid in drone_ids]
-        self.strategic_plan_result = self.strategic_optimizer.plan(
+        agent_classes = [new_uav_classes[uid] for uid in drone_ids]
+
+        # Optimize plan before locking state
+        plan_result = self.strategic_optimizer.plan(
             starts=starts_arr,
             goals=goals_arr,
             method=opt_method,
@@ -279,29 +284,33 @@ class Simulation3DCore:
         )
 
         with self.lock:
+            self.scenario_mode = target_mode
+            self.uav_classes = new_uav_classes
+            self.strategic_plan_result = plan_result
             self.sim_time = 0.0
+            self.step_count = 0
             self.uavs.clear()
             self.uav_waypoints_4d.clear()
 
             for i, uid in enumerate(drone_ids):
                 d_class = DRONE_CLASSES[self.uav_classes[uid]]
-                sx, sy, alt_m = starts_arr[i, :3]
-                gx, gy = goals_arr[i, 0], goals_arr[i, 1]
-                altitude = -alt_m  # NED frame: negative is above ground
+                sx, sy, ned_z = starts_arr[i, :3]
+                gx, gy, goal_ned_z = goals_arr[i, :3]
 
                 wpts = self.strategic_plan_result.get_agent_waypoints(i)
+                # Store full 7-tuple (t, x, y, z, vx, vy, vz) in consistent NED coordinates
                 self.uav_waypoints_4d[uid] = [
-                    (w.t, w.x, w.y, -w.z, w.vx, w.vy) for w in wpts
+                    (w.t, w.x, w.y, w.z, w.vx, w.vy, w.vz) for w in wpts
                 ]
 
                 init_tgt = wpts[min(2, len(wpts) - 1)]
                 self.uavs[uid] = DynamicUAVState(
                     id=uid,
-                    x=sx, y=sy, z=altitude,
+                    x=sx, y=sy, z=ned_z,
                     vx=0.0, vy=0.0, vz=0.0,
                     color=d_class.color_hex,
-                    target_x=init_tgt.x, target_y=init_tgt.y, target_z=-init_tgt.z,
-                    dest_x=gx, dest_y=gy, dest_z=altitude,
+                    target_x=init_tgt.x, target_y=init_tgt.y, target_z=init_tgt.z,
+                    dest_x=gx, dest_y=gy, dest_z=goal_ned_z,
                     wp_index=0,
                 )
 
@@ -314,7 +323,7 @@ class Simulation3DCore:
         Pipeline Stages:
         1. 4D Continuous Spline Tracking: Computes feedforward velocity v_ref(t) + proportional error kp*(p_ref - p).
         2. Gated Layer 2 Tactical ORCA: Evaluates whether separation < 1.5 * R_safe. If triggered, computes
-           reactive velocity adjustment via RVO2 on altitude slices.
+           reactive velocity adjustment via RVO2 partitioned by altitude clusters.
         3. Layer 3 6-DOF Multirotor Physics: Integrates motor lag (tau), tilt constraints, and Dryden wind gusts.
         4. Separation & Conflict Evaluation: Computes pairwise distances, logs real-time separation alerts.
         5. Telemetry Serialization: Packages drone states for real-time SSE WebGL streaming.
@@ -324,13 +333,14 @@ class Simulation3DCore:
                 return [asdict(u) for u in self.uavs.values()]
 
             self.sim_time += dt
+            self.step_count += 1
             wind = self.physics.update_gust(dt)
 
             uav_keys = list(self.uavs.keys())
             dt_strategic = self.strategic_optimizer.dt
             T_horizon = (self.strategic_optimizer.horizon_steps - 1) * dt_strategic
 
-            # Mission loop condition: restart when horizon elapsed
+            # Mission loop condition: restart when horizon elapsed (RLock prevents reentrancy deadlock)
             if self.sim_time >= T_horizon:
                 print(f"[ACTION LOG] 🔄 Mission reached destination horizon ({self.sim_time:.1f}s >= {T_horizon:.1f}s). Looping scenario...")
                 if self.scenario_mode == "benchmark":
@@ -339,10 +349,10 @@ class Simulation3DCore:
                     self.init_scenario(num_drones=len(uav_keys), mode="random", seed=int(time.time() * 1000) % 1000000)
                 return [asdict(u) for u in self.uavs.values()]
 
-            diagnostic_tick = (int(round(self.sim_time / dt)) % 30 == 0)
+            diagnostic_tick = (self.step_count % 30 == 0)
 
             # ------------------------------------------------------------------
-            # Stage 1: Continuous 4D Spline Tracking
+            # Stage 1: Continuous 4D Spline Tracking (with 3D feedforward)
             # ------------------------------------------------------------------
             for uid in uav_keys:
                 u = self.uavs[uid]
@@ -362,12 +372,13 @@ class Simulation3DCore:
                 wp0 = wpts[min(k0, len(wpts) - 1)]
                 wp1 = wpts[k1]
 
-                # Smooth linear interpolation between waypoints
+                # Smooth linear interpolation between waypoints (including vz_ref)
                 tx = (1.0 - frac) * wp0[1] + frac * wp1[1]
                 ty = (1.0 - frac) * wp0[2] + frac * wp1[2]
                 tz = (1.0 - frac) * wp0[3] + frac * wp1[3]
                 vx_ref = (1.0 - frac) * wp0[4] + frac * wp1[4]
                 vy_ref = (1.0 - frac) * wp0[5] + frac * wp1[5]
+                vz_ref = (1.0 - frac) * wp0[6] + frac * wp1[6]
 
                 # Position error vector
                 dx = tx - u.x
@@ -379,7 +390,7 @@ class Simulation3DCore:
                 kp_track = 1.2
                 u.vx_pref = vx_ref + kp_track * dx
                 u.vy_pref = vy_ref + kp_track * dy
-                u.vz_pref = max(-2.5, min(2.5, dz * 1.5))
+                u.vz_pref = max(-3.0, min(3.0, vz_ref + 1.5 * dz))
 
                 # Dynamic saturation to drone class limit
                 spd_pref = math.hypot(u.vx_pref, u.vy_pref)
@@ -402,87 +413,90 @@ class Simulation3DCore:
                         print(f"⚠️ [HOVER DIAGNOSTIC] {uid} is hovering mid-route! speed={curr_spd:.2f}m/s, err={dist_2d:.2f}m")
 
             # ------------------------------------------------------------------
-            # Stage 2: Gated Layer 2 Tactical Deconfliction (Altitude-Aware ORCA)
+            # Stage 2: Gated Layer 2 Tactical Deconfliction (Altitude-Clustered ORCA)
             # ------------------------------------------------------------------
             safe_dist = self.current_sensor_profile.safe_separation_radius_m
             tactical_trigger_dist = max(8.0, safe_dist * 1.5)
+            vert_threshold = 8.0
 
-            # Check if any imminent conflict requires tactical intervention
-            tactical_needed = False
+            # Build connected altitude clusters so no boundary split occurs
+            sorted_uids = sorted(uav_keys, key=lambda k: self.uavs[k].z)
+            altitude_clusters: List[List[str]] = []
+            for uid in sorted_uids:
+                if not altitude_clusters:
+                    altitude_clusters.append([uid])
+                else:
+                    prev_uid = altitude_clusters[-1][-1]
+                    if abs(self.uavs[uid].z - self.uavs[prev_uid].z) < vert_threshold:
+                        altitude_clusters[-1].append(uid)
+                    else:
+                        altitude_clusters.append([uid])
+
+            commands = {}
+            rvo_agent_radius = 0.5 * safe_dist  # r_i + r_j = safe_dist
             tactical_alert_pairs = []
-            for i, uid1 in enumerate(uav_keys):
-                u1 = self.uavs[uid1]
-                for j in range(i + 1, len(uav_keys)):
-                    uid2 = uav_keys[j]
-                    u2 = self.uavs[uid2]
-                    if abs(u1.z - u2.z) < 8.0:
-                        d_horiz = math.hypot(u1.x - u2.x, u1.y - u2.y)
-                        if d_horiz < tactical_trigger_dist:
-                            tactical_needed = True
-                            tactical_alert_pairs.append((uid1, uid2, d_horiz))
 
-            # Tactical Log (Rate-throttled to every ~0.25s)
-            if tactical_needed and (int(round(self.sim_time / dt)) % 8 == 0):
+            for cluster_uids in altitude_clusters:
+                # Check if this altitude cluster requires tactical intervention
+                cluster_tactical_needed = False
+                for i in range(len(cluster_uids)):
+                    u1 = self.uavs[cluster_uids[i]]
+                    for j in range(i + 1, len(cluster_uids)):
+                        u2 = self.uavs[cluster_uids[j]]
+                        if abs(u1.z - u2.z) < vert_threshold:
+                            d_horiz = math.hypot(u1.x - u2.x, u1.y - u2.y)
+                            if d_horiz < tactical_trigger_dist:
+                                cluster_tactical_needed = True
+                                tactical_alert_pairs.append((cluster_uids[i], cluster_uids[j], d_horiz))
+
+                if not cluster_tactical_needed or len(cluster_uids) <= 1:
+                    for uid in cluster_uids:
+                        u = self.uavs[uid]
+                        commands[uid] = (float(u.vx_pref), float(u.vy_pref), float(u.vz_pref))
+                    continue
+
+                sim = rvo2.PyRVOSimulator(
+                    dt,
+                    tactical_trigger_dist * 1.8,
+                    self.deconflict_engine.max_neighbors,
+                    3.5,
+                    self.deconflict_engine.time_horizon_obst,
+                    rvo_agent_radius,
+                    self.deconflict_engine.max_speed,
+                    (0.0, 0.0),
+                )
+
+                agent_map = {}
+                for uid in cluster_uids:
+                    u = self.uavs[uid]
+                    d_class = DRONE_CLASSES.get(self.uav_classes.get(uid, "COURIER"), DRONE_CLASSES["COURIER"])
+                    aid = sim.addAgent(
+                        (float(u.x), float(u.y)),
+                        tactical_trigger_dist * 1.8,
+                        self.deconflict_engine.max_neighbors,
+                        3.5,
+                        self.deconflict_engine.time_horizon_obst,
+                        rvo_agent_radius,
+                        d_class.max_speed_ms,
+                        (float(u.vx), float(u.vy)),
+                    )
+                    sim.setAgentPrefVelocity(aid, (float(u.vx_pref), float(u.vy_pref)))
+                    agent_map[uid] = aid
+
+                sim.doStep()
+
+                for uid, aid in agent_map.items():
+                    u = self.uavs[uid]
+                    v_cmd_2d = sim.getAgentVelocity(aid)
+                    commands[uid] = (float(v_cmd_2d[0]), float(v_cmd_2d[1]), float(u.vz_pref))
+
+            # Tactical Log (Rate-throttled using exact integer step count)
+            if tactical_alert_pairs and (self.step_count % 8 == 0):
                 for uid1, uid2, sep in tactical_alert_pairs[:3]:
                     print(
                         f"⚡ [TACTICAL INTERVENTION] t={self.sim_time:5.2f}s | Layer 2 ORCA active: {uid1} & {uid2} "
                         f"sep={sep:5.2f}m (< trigger={tactical_trigger_dist:.1f}m) -> Calculating reactive collision-free velocity!"
                     )
-
-            commands = {}
-            if not tactical_needed:
-                for uid in uav_keys:
-                    u = self.uavs[uid]
-                    commands[uid] = (float(u.vx_pref), float(u.vy_pref), float(u.vz_pref))
-            else:
-                vert_threshold = 8.0
-                layer_groups: Dict[int, List[str]] = {}
-                for uid in uav_keys:
-                    alt = abs(self.uavs[uid].z)
-                    layer_key = int(round(alt / vert_threshold)) * int(vert_threshold)
-                    layer_groups.setdefault(layer_key, []).append(uid)
-
-                for layer_key, group_uids in layer_groups.items():
-                    if len(group_uids) <= 1:
-                        uid = group_uids[0]
-                        u = self.uavs[uid]
-                        commands[uid] = (float(u.vx_pref), float(u.vy_pref), float(u.vz_pref))
-                        continue
-
-                    sim = rvo2.PyRVOSimulator(
-                        dt,
-                        tactical_trigger_dist * 1.8,
-                        self.deconflict_engine.max_neighbors,
-                        3.5,
-                        self.deconflict_engine.time_horizon_obst,
-                        self.deconflict_engine.radius,
-                        self.deconflict_engine.max_speed,
-                        (0.0, 0.0),
-                    )
-
-                    agent_map = {}
-                    for uid in group_uids:
-                        u = self.uavs[uid]
-                        d_class = DRONE_CLASSES.get(self.uav_classes.get(uid, "COURIER"), DRONE_CLASSES["COURIER"])
-                        aid = sim.addAgent(
-                            (float(u.x), float(u.y)),
-                            tactical_trigger_dist * 1.8,
-                            self.deconflict_engine.max_neighbors,
-                            3.5,
-                            self.deconflict_engine.time_horizon_obst,
-                            self.deconflict_engine.radius,
-                            d_class.max_speed_ms,
-                            (float(u.vx), float(u.vy)),
-                        )
-                        sim.setAgentPrefVelocity(aid, (float(u.vx_pref), float(u.vy_pref)))
-                        agent_map[uid] = aid
-
-                    sim.doStep()
-
-                    for uid, aid in agent_map.items():
-                        u = self.uavs[uid]
-                        v_cmd_2d = sim.getAgentVelocity(aid)
-                        commands[uid] = (float(v_cmd_2d[0]), float(v_cmd_2d[1]), float(u.vz_pref))
 
             # ------------------------------------------------------------------
             # Stage 3: Layer 3 Physical Multirotor Dynamics Integration
@@ -517,8 +531,8 @@ class Simulation3DCore:
                         u2.in_conflict = True
                         active_conflicts.append((uid1, uid2, dist_3d))
 
-            # Real-Time Conflict Alert Logger (Rate-throttled to every ~0.25s)
-            if active_conflicts and (int(round(self.sim_time / dt)) % 8 == 0):
+            # Real-Time Conflict Alert Logger (Rate-throttled using exact step count)
+            if active_conflicts and (self.step_count % 8 == 0):
                 for uid1, uid2, sep in active_conflicts[:4]:
                     rel_spd = math.hypot(self.uavs[uid1].vx - self.uavs[uid2].vx, self.uavs[uid1].vy - self.uavs[uid2].vy)
                     print(
@@ -596,8 +610,9 @@ def get_strategic_trajectories():
 
         for i, uid in enumerate(uav_keys):
             pts = []
-            if uid in core.uav_waypoints_4d:
-                for w in core.uav_waypoints_4d[uid]:
+            wpts_4d = core.uav_waypoints_4d.get(uid, [])
+            if wpts_4d:
+                for w in wpts_4d:
                     # Coordinate transform from NED to Three.js:
                     # three_x = +East (w[2])
                     # three_y = +Altitude (abs(w[3]))
@@ -611,7 +626,19 @@ def get_strategic_trajectories():
             u = core.uavs.get(uid)
             start_info = {}
             dest_info = {}
-            if u is not None:
+
+            # Robust Start Vertiport coordinates anchored to initial departure waypoint wpts[0]
+            if wpts_4d:
+                w0 = wpts_4d[0]
+                start_info = {
+                    "raw_x": float(w0[1]),
+                    "raw_y": float(w0[2]),
+                    "raw_z": float(w0[3]),
+                    "three_x": float(w0[2]),
+                    "three_y": float(abs(w0[3])),
+                    "three_z": float(-w0[1]),
+                }
+            elif u is not None:
                 start_info = {
                     "raw_x": float(u.x),
                     "raw_y": float(u.y),
@@ -620,6 +647,8 @@ def get_strategic_trajectories():
                     "three_y": float(abs(u.z)),
                     "three_z": float(-u.x),
                 }
+
+            if u is not None:
                 dest_info = {
                     "raw_x": float(u.dest_x),
                     "raw_y": float(u.dest_y),
@@ -757,13 +786,25 @@ def corridor_graph():
 # SECTION 4: BACKGROUND PHYSICS THREAD & BROADCAST ENGINE
 # =============================================================================
 
+def _enqueue_sse_message(q: queue.Queue, message: str) -> None:
+    """Enqueues an SSE payload, safely evicting the oldest frame if the client queue is full."""
+    try:
+        q.put_nowait(message)
+    except queue.Full:
+        try:
+            _ = q.get_nowait()
+            q.put_nowait(message)
+        except Exception:
+            pass
+
+
 def background_physics_loop():
     """30 Hz physical integration, strategic tracking, and SSE telemetry broadcast loop."""
     dt = 1.0 / 30.0
     corridor_counter = 0
 
     while True:
-        t0 = time.time()
+        t0 = time.perf_counter()
         telemetry = core.step(dt)
 
         with clients_lock:
@@ -784,18 +825,11 @@ def background_physics_loop():
                 corridor_payload = json.dumps(corridor_data)
 
             for q in active_qs:
-                try:
-                    q.put_nowait(payload)
-                    if corridor_payload is not None:
-                        q.put_nowait(corridor_payload)
-                except queue.Full:
-                    try:
-                        _ = q.get_nowait()
-                        q.put_nowait(payload)
-                    except Exception:
-                        pass
+                _enqueue_sse_message(q, payload)
+                if corridor_payload is not None:
+                    _enqueue_sse_message(q, corridor_payload)
 
-        elapsed = time.time() - t0
+        elapsed = time.perf_counter() - t0
         time.sleep(max(0.001, dt - elapsed))
 
 
