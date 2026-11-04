@@ -1,0 +1,367 @@
+# CDP1 Decision Log — Strategic Deconfliction Framework
+
+Running record of design decisions for the U-space strategic deconfliction framework,
+with the evidence that convinced us. Citation keys like **[Zhang26]** refer to the
+reference list at the bottom of this file.
+
+**Status:** `ACCEPTED` = agreed, `ACCEPTED – pending implementation` = agreed but not coded yet,
+`OPEN` = still to decide.
+
+---
+
+## Guiding principle
+
+**D0 — The project is a generic U-space framework, not a Crazyflie-specific system.** `ACCEPTED` (2026-11-04)
+- Decisions (separation sizes, layers, altitudes) must be parameterised by drone class and sensor,
+  not hard-coded to one airframe. Crazyflie-scale numbers (e.g. [Preiss17]) are used only to validate
+  the LiteWing hardware demo.
+- Evidence: U-space is a regulatory service framework for all UAS operations [Huttunen19];
+  ASTM F3548-21 defines strategic coordination generically through 4D operational intents [ASTM-F3548].
+
+---
+
+## Separation
+
+**D1 — Use an ellipsoidal separation volume, sized from each drone's thrust, for every algorithm.** `ACCEPTED – pending implementation` (2026-11-04)
+- Replace the current spherical safety bubble (`d4orm/envs/multibase.py:288`) with an axis-aligned
+  ellipsoid: horizontal radius < vertical radius.
+- Asymmetric: the zone **below** a drone is larger than above it, because rotor downwash travels down.
+- For a pair, the **upper** drone's downwash sets the required vertical gap.
+- Total size = sensor position error (Total System Error) + physical radius + downwash term.
+- Downwash term scales with thrust and rotor disk area (momentum theory: induced velocity ≈ √(T / 2ρA), T ≈ m·g in hover).
+- **One shared function** is used by every planner *and* by the metrics engine, so comparisons stay fair.
+- Evidence:
+  - Ellipsoid separation for multirotors (r_xy = 0.12 m, r_z = 0.3 m for Crazyflie, from experiments) [Preiss17], reused in [Hoenig18].
+  - Fixed ellipsoids are "predefined arbitrary separation ... without factoring in flight physics"; a reduced-order
+    downwash model needs only mass, propeller size and drone size, and the wake behaves like a turbulent jet
+    beyond ~2.5 drone diameters [Kiran25].
+  - Momentum-theory-based Gaussian downwash velocity model for proximity flight of multirotors [Jain19].
+  - GNSS vertical error is typically worse than horizontal — another reason the ellipsoid should be taller (general knowledge; to cite a GNSS source in the report).
+
+---
+
+## Airspace structure
+
+**D2 — Layers are altitude *bands*, not single flight levels.** `ACCEPTED – pending implementation` (2026-11-04)
+- Drones may cruise anywhere inside a band (no "90 m or 105 m only").
+- Band thickness is derived from the vertical separation in D1.
+- Optional: each band carries a heading range (Metropolis-style).
+- Layers are **soft rules** (a cost for violating them), not hard walls, so a planner can break the rule when it is the only way to resolve a conflict.
+- Evidence:
+  - A layered concept (vertical segmentation by heading) gave the highest capacity and safety of the four
+    Metropolis concepts (Full Mix, Layers, Zones, Tubes), by reducing relative velocities at the same altitude [Sunil15].
+  - Study of how layered design parameters affect capacity and safety [Sunil-Layers].
+
+**D3 — Changing layer triggers a notification and requires a reserved transition slot.** `ACCEPTED – pending implementation` (2026-11-04)
+- Entry/exit events are logged, streamed in telemetry and shown in the web UI.
+- Transitions are reserved (the corridor SIPP's "vertical transition columns" already do this).
+- Evidence:
+  - Climbing/descending aircraft lose the separation benefit of layers; interactions between transitioning
+    and cruising traffic cause a large increase in conflicts and intrusions [TUD-RL-Layer], [Sunil15].
+  - Follow-up work reserves transition layers and uses RL for layer-change decisions [TUD-RL-Layer], [TUD-RL-Struct].
+
+**D4 — Altitude is free between a minimum floor and the legal ceiling.** `ACCEPTED` (2026-11-04)
+- Ceiling: 400 ft (~120 m) AGL in the UAE, consistent with EU/US rules.
+  ⚠️ Taken from secondary sources (news, law-firm summary); **verify against the GCAA primary text / UAE Drone app before citing in the report** [GCAA-News], [Mondaq-GCAA].
+- Floor: `OPEN` — needed for buildings/obstacles; value to be decided.
+
+**D5 — Free routing is the primary concept; corridors are optional.** `ACCEPTED` (2026-11-04)
+- Drones may move sideways and vertically through free space without following roads.
+- The corridor-graph SIPP is kept as a **second, "structured airspace" concept** for comparison
+  (free-route vs. corridor-structured, mirroring Metropolis Full Mix vs. Tubes).
+- Evidence:
+  - U-space / ASTM F3548-21 uses free routing with 4D operational-intent volumes; corridors are not mandated [ASTM-F3548].
+  - Metropolis: more structure than layers did not improve results; follow-up materials say a "lanes" concept
+    "will not provide the greatest safety, efficiency, and capacity benefits" [Sunil15], [CORDIS-M2].
+  - Counter-evidence (kept for the discussion section): corridors are safer and computationally cheaper in
+    dense or constrained airspace [CityU-Routes], [Drones24], [USN-Corridor]; benefits depend on density and geography.
+    Our open 320 m scenario with no buildings favours free routing.
+
+---
+
+## Algorithms
+
+**D6 — SIPP does not need a road network; switch to any-angle 3D SIPP.** `ACCEPTED – pending implementation` (2026-11-04)
+- SIPP only needs a graph of configurations + safe time intervals; roads are one possible graph, not a requirement.
+- Plan: any-angle 3D SIPP (AA-SIPP style, prioritised for multiple drones), possibly on an octree.
+- Evidence:
+  - Original SIPP: states = (configuration, safe interval) on any graph/grid [Phillips11].
+  - AA-SIPP(m): any-angle moves, continuous time, prioritised multi-agent, up to 250 agents, >97 % success,
+    up to 20 % cheaper solutions than baselines [Yakovlev17]. Time-optimal extension [Yakovlev21].
+  - Sampling-based SIPP variants (SI-RRT; SIPP + PRM; SIPP + RRT*) show SIPP also works in continuous space [Kerimov25].
+  - Octree discretisation of U-space airspace [Gonzalez26].
+
+**D7 — Every algorithm gets the same 4D freedom and the same drone limits.** `ACCEPTED – pending implementation` (2026-11-04)
+- Remove the flight-level lock in the JAX planners (`strategic_optimizer.py:347`); replace it with the soft layer cost (D2).
+- Always offer vertical motion in SIPP (`strategic_optimizer.py:737`).
+- Use each drone class's own speed/acceleration in the JAX planners (currently the fleet maximum is used, `strategic_optimizer.py:465`).
+- Evidence: D4ORM, MPPI and CEM are evaluated on a 3D holonomic double-integrator and flown on 10 real
+  multirotors [Zhang26]; all three methods are dimension-agnostic.
+
+**D8 — Final algorithm set.** `ACCEPTED` (2026-11-04)
+
+| Role | Algorithm | Evidence |
+|---|---|---|
+| Main method | D4ORM-D | [Zhang26] |
+| Ablation of main method | D4ORM | [Zhang26] |
+| Sampling-based baselines | MPPI, CEM | [Williams18], [DeBoer05]; same baselines as [Zhang26] |
+| Classical search-based | Any-angle 3D SIPP | [Phillips11], [Yakovlev17] |
+| Structured-airspace concept | Corridor SIPP | [Phillips11], [Sacharny-Lanes] |
+| Industry baseline | First-come-first-served on 4D operational intents (replaces "straight-line") | [ASTM-F3548] |
+| Optional (if time allows) | ECBS + trajectory smoothing | [Hoenig18], [Moldagalieva24] |
+
+**D9 — D4ORM vs. SIPP is our own comparison.** `ACCEPTED` (2026-11-04)
+- [Zhang26] compares D4ORM with MPPI, CEM, MMD (learned diffusion) and IPOPT — **not** with SIPP.
+- Present the SIPP comparison as a project contribution, under identical scenarios, separation (D1),
+  horizon, per-class limits (D7) and metrics.
+- Report that SIPP is single-agent in [Phillips11] and used here with prioritised planning.
+
+**D11 — Add a priority-weighted FCFS planner and test it against D4ORM-D and MPPI in simulation.** `ACCEPTED – to be tested in simulation` (2026-11-04)
+- Hypothesis: much cheaper to compute than D4ORM-D / MPPI, fairer than plain FCFS, possibly somewhat less efficient in routes and delays.
+- Design:
+  - Emergencies first, with pre-emption and notifications to affected drones.
+  - Other requests collected over a short batch window, then ordered by
+    score = w₁·battery risk + w₂·low manoeuvrability (mass/size) + w₃·mission type + w₄·waiting time (aging prevents starvation).
+  - Weights configurable, not hard-coded.
+  - Every plan checked against the drone's energy reserve.
+  - Resolution uses full 4D freedom (delay, reroute, layer change), not only ground delay.
+- Metrics: max delay, delay spread (Jain's fairness index), total delay, extra distance, separation violations, compute time.
+- Risks to watch: gaming of self-reported inputs (use telemetry), pre-emption cascades, priority order making some scenarios unsolvable.
+- Evidence:
+  - Priority status for emergencies, public safety and special missions [NASA-UTM-Priority]; priority/preemption under revision in ASTM WK85414 [ASTM-F3548].
+  - Fairness objectives give large fairness gains at little efficiency cost; strict FCFS favours first movers and can delay some flights indefinitely [Chin21].
+  - FCFS encourages operators to reserve early; UTM should be efficient, fair, simple, non-manipulable, scalable [Seuken22].
+  - Right-of-way to the less manoeuvrable aircraft in manned aviation (ICAO Annex 2) supports a manoeuvrability term.
+  - Battery-based priority: no prior study found, so this is a possible project contribution.
+
+**D12 — Shared cost and metrics: time split + energy, introduced in rounds.** `ACCEPTED – pending implementation` (2026-11-04)
+- All drones weighted equally (no policy weights yet).
+- Separation is a hard requirement, never a cost.
+- Every trajectory is measured with the same metrics engine:
+  - ground delay = takeoff time − request time
+  - hover time = airborne, speed < 0.5 m/s, not at pad or goal
+  - detour time = actual flight time − straight-line time at cruise speed
+  - energy (Wh) from a momentum-theory hover model + speed/acceleration terms, per drone class
+  - battery check: plan energy ≤ battery − reserve (hard rule)
+- Rounds:
+  1. Measure only. SIPP and FCFS prefer ground waiting over hovering. D4ORM/MPPI/CEM rewards unchanged.
+  2. Add hover + energy penalties to the sampling rewards (original reward kept as ablation); energy as tie-breaker in search planners (MO-SIPP later if needed).
+  3. Fairness/priority weights (D11).
+- Energy is used to compare algorithms with each other, not as an absolute claim, because published models disagree by 3–5× [EnergyBench21].
+- Evidence: ground holding cheaper than airborne holding [UPC-ATFM]; staged ground delay → hover [Cranfield-UTM]; MO-SIPP [Ren-MOSIPP]; hover energy model [Dorling16]; energy not used as a planner cost in prior pre-departure work [ATRDS26], [TUD-Departure24] → possible contribution.
+
+**D13 — Overall framework: request → strategic plan → receipt → tactical execution.** `ACCEPTED` (2026-11-04)
+- The person only chooses **start and destination** (plus the drone ID). The system designs the whole 4D route.
+- Requests are **not rejected for conflicts**: the strategic algorithm always returns a conflict-free plan, with delay, reroute or layer change as needed.
+- Static drone data (class, mass, rotor size/count, battery capacity, max speed/accel, sensor profile) comes from a **one-time drone registration**, looked up by ID. The person does not re-enter it.
+- Per-flight data the registry can't know (battery charge, payload mass) is sent **automatically by the drone**, not typed by the person.
+- Priority/emergency fields are left out for now (see D11, deferred).
+- The server returns a **receipt** (authorisation): ID, approved 4D trajectory, deviation thresholds, validity window.
+- Open: activation step before takeoff, and re-filing when the tactical layer pushes a drone outside its deviation thresholds.
+- Evidence: mirrors the U-space flight authorisation process (request before each flight, authorisation, activation, new request on deviation) [EU-2021/664]; per-flight check also motivated by [Gonzalez26].
+
+**D14 — Message spec: registration, flight request, receipt.** `ACCEPTED – draft, fields may be trimmed` (2026-11-04)
+
+*1. Drone registration (one time, stored on the server, looked up by drone ID)*
+
+| Field | Unit | Used for |
+|---|---|---|
+| `drone_id` | — | Key for everything else |
+| `operator_id` | — | Ownership / accountability [EU-2021/664] |
+| `drone_class` | SCOUT / COURIER / HEAVY_LIFT | Kinodynamic limits |
+| `empty_mass_kg` | kg | Energy model, downwash ellipsoid (D1) |
+| `rotor_count`, `rotor_diameter_m` | —, m | Rotor disk area → hover power, downwash (D1) |
+| `battery_capacity_wh` | Wh | Range / battery check |
+| `max_speed_ms`, `max_accel_ms2`, `max_climb_ms` | m/s, m/s², m/s | Planner limits (D7) |
+| `physical_radius_m` | m | Separation volume (D1) |
+| `sensor_profile` | UWB / RTK_GPS / STD_GPS | Position error → separation (D1) |
+
+*2. Flight request (each flight)*
+
+| Field | Source | Notes |
+|---|---|---|
+| `drone_id` | Person | Links to registration |
+| `start`, `destination` | Person | Only choices the person makes |
+| `request_time` | Drone (automatic) | Departure is as soon as possible |
+| `battery_soc` | Drone (automatic) | State of charge, changes every flight |
+| `payload_mass_kg` | Drone (automatic) | Changes every flight |
+
+*3. Receipt / authorisation (server → drone)*
+
+| Field | Notes |
+|---|---|
+| `authorisation_id`, `signature` | Tamper-evident receipt |
+| `trajectory_4d` | Waypoints with times, altitude bands, reserved layer transitions (D2, D3) |
+| `departure_time` | Includes any ground delay |
+| `validity_window` | When the plan may be activated |
+| `deviation_thresholds` | Max position/time drift before re-filing (D13) |
+| `expected_energy_wh`, `reserve_margin_wh` | From the server's energy model |
+| `algorithm`, `plan_version` | Which strategic planner produced it (for experiments) |
+
+*4. Plan states*
+Requested → Planned (receipt issued) → Activated → In flight (conforming / non-conforming) → Ended, or Re-filed after a deviation. A request that exceeds the battery range even on the best route returns `infeasible_range` (the only non-plan outcome).
+
+- Excluded for now: mission type, priority, emergency (D11 deferred).
+- Evidence: Annex IV of [EU-2021/664] lists drone serial / Remote ID, operator and aircraft registration among request contents; activation and deviation re-request steps from the same regulation.
+
+---
+
+## Phase 1 plan — Strategic framework in simulation
+
+Goal: a drone sends a request → the server plans with any strategic algorithm → issues a receipt → the simulation flies the receipt. Tactical avoidance and hardware come later.
+
+### Step 1 — Shared foundations (all algorithms use these)
+- [x] Ellipsoid separation function, thrust-based, larger below (D1) — `airspace.separation_matrices`, used by the JAX planners' collision check, SIPP and the metrics
+- [~] Altitude bands between floor and legal ceiling, layer-transition events (D2–D4) — bands + events done; transition *reservations* come with the planners in Step 2/3
+- [x] Per-class drone limits used by every planner (D7) — JAX planners now integrate each drone with its own speed/accel
+- [x] Shared metrics engine: ground delay, hover, extra flight time, energy, battery check, separation violations, acceleration-limit check (D12 round 1) — `airspace.compute_fleet_metrics`, attached to every `StrategicPlanResult.metrics`
+
+**Step 1 results (2026-11-04)** — 48 tests pass (`test_airspace.py` + existing). Benchmark: 10-drone antipodal swap, one seed, so stochastic planners need multiple seeds before conclusions (Step 5).
+- Downwash model reproduces the Crazyflie value from [Preiss17] (0.61 m vs 0.6 m). Vertical separation is ~2–4× horizontal; a HEAVY_LIFT above another drone needs ~17 m (UWB).
+- Number of altitude bands that fit 30–120 m: UWB 5, RTK-GPS 3, STD-GPS 1 → sensor accuracy directly sets airspace capacity.
+- Bugs found and fixed:
+  - JAX planners planned with 2× the separation radius the metrics checked (base class used `2 * agent_radius`).
+  - JAX trajectories were shifted one time step (rollout returns post-step states).
+  - RK4 + post-step clipping let drones exceed their speed limit by ~a·dt/2 (≈5 % for SCOUT); acceleration is now saturated at the speed limit.
+  - Ideal transit time now respects acceleration, so delays are never negative for plans that respect the limits.
+- Issues found, to fix in Step 2:
+  - Free-space SIPP ignores acceleration limits (instant speed changes → negative delays, flagged by `accel_limit_exceeded_s`).
+  - Free-space SIPP's fallback returns colliding paths at large separation (STD-GPS: 42 violations), confirming D10.
+  - MPPI left 3/10 drones short of their goals at UWB in this run.
+  - Altitude is still locked, so no layer transitions occur yet (D7).
+
+### Step 2 — Fix existing planners
+- [x] Unlock altitude in D4ORM / D4ORM-D / MPPI / CEM (D7). Lock kept as `lock_altitude=True` for ablation. Soft airspace rule: leaving [floor, ceiling] costs 1 reward unit per 10 m. Per-class climb-rate limits added.
+- [x] Free-space SIPP rewritten (D7, D10): vertical detours always offered (sized to the vertical separation, inside the airspace); rest-to-rest edges respecting speed, acceleration and climb limits; same swept-ellipsoid check as the metrics; committed drones only count while airborne; mid-air waits moved to the ground when safe (D12); drones without a safe plan stay on the pad and are listed in `StrategicPlanResult.failed_agents` (no colliding fallback).
+- [x] Corrected ARCHITECTURE.md and the module docstring (D10): D4ORM learning-free, SIPP guarantee scope, MPPI-style optimiser, straight-line not an ASTM method.
+
+**Step 2 results (2026-11-04)** — 48 tests pass (test scenario moved to NED altitude 50 m and given a feasible horizon).
+- SIPP is now the most reliable planner in the 10-drone swap: 0 violations and 10/10 goals for UWB, RTK-GPS and STD-GPS, no acceleration-limit breaches.
+- Unlocking altitude made MPPI and D4ORM less reliable at UWB (3 seeds, goals reached out of 30):
+
+  | Setting | MPPI | CEM | D4ORM | D4ORM-D |
+  |---|---|---|---|---|
+  | Altitude locked | 25 | 30 | 30 | 30 |
+  | Free, full vertical control | 10 | 30 | 22 | 29 |
+  | Free, vertical ×0.3 (chosen) | 16 | 30 | 26 | 30 |
+  | Free, vertical ×0.1 | 22 | 30 | 29 | 30 |
+
+  Cause: climbing costs nothing in the current reward, so sampling noise drifts drones between layers; more iterations did not help. Interim choice: vertical control authority ×0.3 (`VERTICAL_CONTROL_SCALE`), allowing layer changes while limiting drift. Principled fix: the D12 round-2 climb/energy cost — **recommend doing round 2 before the Step 5 experiments**.
+- SIPP chose no vertical detours in these runs (horizontal detours were cheaper); layer-change reservations still to come with FCFS / any-angle SIPP (Step 3).
+
+**D12 round 2 + scaling test (2026-11-04)**
+- Added to the JAX planners' reward (per step, per drone): `ENERGY_WEIGHT` × (drag + climb power) / hover power, and `HOVER_WEIGHT` for mid-air hovering; none while on the pad or at the goal. Same physics as the metrics engine. `energy_weight=0, hover_weight=0` gives the original D4ORM reward (ablation).
+- Finding: the energy cost did **not** stop the altitude drift (UWB, full vertical control, 2 seeds: MPPI 6–7/20 goals, D4ORM 10–16/20 at every weight tried). More samples did help: 64 → 256 samples raised MPPI 6 → 14/20 and D4ORM 14 → 17/20, at ~3–4× compute. The drift is mainly a **sampling-budget** problem in the larger 3D search ([Zhang26] used 1024 samples on a GPU; we use 64 on a CPU).
+- Defaults kept: 64 samples, `VERTICAL_CONTROL_SCALE = 0.3`, `ENERGY_WEIGHT = 0.02`, `HOVER_WEIGHT = 0.05`.
+- Scaling test (hypothesis: SIPP only looks better because the fleet is small). Antipodal swap on a 320 m circle, RTK-GPS, 2 seeds, 55 s horizon:
+
+  | Drones | SIPP | MPPI | CEM | D4ORM | D4ORM-D |
+  |---|---|---|---|---|---|
+  | 10 | 0 viol · 20/20 · 2 s | 5 · 20/20 · 8 s | 3 · 20/20 · 5 s | 1 · 20/20 · 6 s | 0 · 20/20 · 6 s |
+  | 20 | 0 · 40/40 · 9 s | 62 · 32/40 · 10 s | 52 · 40/40 · 10 s | 32 · 37/40 · 9 s | 0 · 39/40 · 10 s |
+  | 30 | 0 · 60/60 · 18 s | 147 · 41/60 · 22 s | 121 · 57/60 · 21 s | 52 · 47/60 · 21 s | 1 · 57/60 · 22 s |
+  | 40 | 0 · 80/80 · 43 s | 324 · 45/80 · 31 s | 792 · 77/80 · 30 s | 199 · 55/80 · 29 s | 27 · 62/80 · 33 s |
+
+  (separation violations · goals reached · compute time per plan)
+- Result: at this compute budget the hypothesis is **not supported for plan quality** — SIPP stays at 0 violations and 100 % goals up to 40 drones (delay 1.8 → 3.0 s per drone) and starts using altitude layers on its own as density grows (0 → 40 layer changes). It **is supported for compute**: SIPP's time grows ~20× from 10 → 40 drones, the JAX planners' ~5×; they cross over at ~35 drones.
+- **Timing correction (same day):** the compute times above include 1.5–4 s of JAX compilation per plan (a new planner is compiled for every call); SIPP has none. With `warm_timing=True` (compile measured separately), planning time per plan:
+
+  | Drones | SIPP | MPPI | CEM | D4ORM | D4ORM-D |
+  |---|---|---|---|---|---|
+  | 10 | 1.8 s | 4.2 s | 2.9 s | 2.5 s | 1.8 s |
+  | 20 | 8.3 s | 7.1 s | 6.1 s | 6.1 s | 5.8 s |
+  | 30 | 17.5 s | 17.4 s | 16.5 s | 9.4 s | 9.9 s |
+  | 40 | 17.0 s | 13.6 s | 14.5 s | 25.2 s | 26.8 s |
+
+  Plan quality was identical (same seeds). Timings on this laptop are noisy (SIPP at 40 drones took 43 s in the first run and 17 s here; background load ~4), so differences under ~2× are not meaningful. Corrected conclusion: on this CPU, SIPP and the sampling planners need the **same order of planning time** (2–27 s) for 10–40 drones; the earlier "crossover at ~35 drones" claim is withdrawn. A real server would compile once at start-up, so planning time is the fair figure. Reliable timing needs repeated runs on an otherwise idle machine or a GPU.
+- Caveats before concluding: 64 samples on CPU vs 1024 on GPU in [Zhang26]; 55 s horizon may be tight for D4ORM-D at 40 drones (missed goals, not collisions); one scenario type; 2 seeds. Next: GPU or ≥256 samples, longer horizon, random-vertiport scenario, more seeds (Step 5).
+
+### Step 3 — New planners
+- [ ] FCFS on 4D intents with delay / reroute / layer-change options, ground waiting preferred (D8, D12)
+- [ ] Any-angle 3D SIPP (D6)
+
+### Step 4 — Request / receipt pipeline (D13, D14)
+- [ ] Drone registry: one-time registration records, looked up by drone_id
+- [ ] Flight request API: drone_id + start + destination from the person; request_time, battery_soc, payload_mass from the drone
+- [ ] Server: look up registration → run the selected strategic planner → battery/range check
+- [ ] Issue receipt: authorisation_id, signature, trajectory_4d, departure_time, validity_window, deviation_thresholds, expected energy, algorithm
+- [ ] Plan states: Requested → Planned → Activated → In flight → Ended / Re-filed; `infeasible_range` as the only no-plan outcome
+- [ ] Simulation flies drones from their receipts (not directly from the planner)
+
+### Step 5 — Experiments
+- [ ] Scenarios: antipodal swap, random vertiports, varying fleet size and sensor profile
+- [ ] Run every planner on identical scenarios and seeds; collect D12 metrics
+- [ ] Compare: FCFS vs SIPP vs MPPI/CEM vs D4ORM vs D4ORM-D (D8, D9)
+
+Not in Phase 1: tactical avoidance, hardware (LiteWing + Crazyflie high-level commander), priority/fairness (D11), activation check and re-filing on deviation.
+
+---
+
+## Documentation corrections (found while checking code against papers)
+
+**D10 — Fix `uav_deconfliction/ARCHITECTURE.md`.** `ACCEPTED – pending implementation` (2026-11-04)
+1. D4ORM is **learning-free**: it uses Monte Carlo score ascent from rollouts, no neural network ε_θ and no
+   gradients. Replace the DDPM formula with Eq. 8–11 of [Zhang26].
+2. Remove "provable safety guarantees" for the free-space SIPP until its colliding fallback (`strategic_optimizer.py:886`) is fixed.
+3. Straight-line is not an "ASTM F3548-21 baseline"; F3548-21 defines operational-intent intersection and FCFS priority [ASTM-F3548].
+4. Call MPPI an "MPPI-style offline sampling optimiser" (no importance-sampling term, smoothing or receding horizon, cf. [Williams18]).
+
+---
+
+## Open questions
+
+- [ ] Downwash model constants (which formula from [Kiran25]/[Jain19] to adopt).
+- [ ] Band thickness and number of bands per sensor profile.
+- [ ] Heading ranges per band: yes / no.
+- [ ] Minimum altitude floor.
+- [ ] Verify the UAE altitude limit in the primary GCAA text.
+- [ ] Add ECBS (optional).
+
+---
+
+## References
+
+### Papers in `research_papers_for_cdp1/` (read and checked against the code)
+- **[Zhang26]** Y. Zhang, K. Okumura, A. Shankar, A. Prorok, "Denoising Multi-Robot Trajectories," *IEEE Transactions on Robotics* (accepted Sept. 2026), arXiv:2609.35651.
+- **[Phillips11]** M. Phillips, M. Likhachev, "SIPP: Safe Interval Path Planning for Dynamic Environments," *Proc. IEEE ICRA*, 2011.
+- **[Williams18]** G. Williams, P. Drews, B. Goldfain, J. M. Rehg, E. A. Theodorou, "Information Theoretic Model Predictive Control: Theory and Applications to Autonomous Driving," *IEEE Transactions on Robotics*, 2018 (preprint 2017; file `mppi_williams2017.pdf`).
+- **[DeBoer05]** P.-T. de Boer, D. P. Kroese, S. Mannor, R. Y. Rubinstein, "A Tutorial on the Cross-Entropy Method," *Annals of Operations Research*, vol. 134, 2005.
+- **[Gonzalez26]** M. González, S. Amarillo, A. Sanchis, J. V. Balbastre, "Application of DRL-Based Algorithm for the Resolution of Strategic Conflicts in U-Space Airspaces," *Aerospace*, vol. 13, 521, 2026. doi:10.3390/aerospace13060521
+- **[Chagas25]** F. S. Chagas, N. Ruseno, E. Koyuncu, A. A. A. Bechina, "Integrating AI for Autonomous UAV Traffic Management in Drone Logistic Operations: Challenges, Approaches, and Future Directions," *IFAC-PapersOnLine*, vol. 59, no. 10, pp. 1191–1196, 2025. doi:10.1016/j.ifacol.2025.09.201
+- **[Huttunen19]** M. Huttunen, "The U-space Concept," *Air & Space Law*, vol. 44, no. 1, pp. 69–90, 2019.
+
+### Found and verified online (abstracts / summaries; full text not all read)
+- **[Preiss17]** J. A. Preiss, W. Hönig, N. Ayanian, G. S. Sukhatme, "Downwash-Aware Trajectory Planning for Large Quadrotor Teams," *Proc. IEEE/RSJ IROS*, 2017. arXiv:1704.04852 — https://arxiv.org/abs/1704.04852
+- **[Hoenig18]** W. Hönig, J. A. Preiss, T. K. S. Kumar, G. S. Sukhatme, N. Ayanian, "Trajectory Planning for Quadrotor Swarms," *IEEE Transactions on Robotics*, vol. 34, no. 4, pp. 856–869, 2018. https://act.usc.edu/publications/Hoenig_TRO2018.pdf
+- **[Kiran25]** Kiran, N. Ayanian, K. Breuer, "Influence of Static and Dynamic Downwash Interactions on Multi-Quadrotor Systems," arXiv:2507.09463, 2025. https://arxiv.org/abs/2507.09463
+- **[Jain19]** K. P. Jain et al. (UC Berkeley HiPeRLab), "Modeling of Aerodynamic Disturbances for Proximity Flight of Multirotors," 2019 (author list to verify). https://hiperlab.berkeley.edu/wp-content/uploads/2019/05/Modeling_of_aerodynamic_disturbances_for_proximity_flight_of_multirotors.pdf
+- **[Shankar23]** A. Shankar, H. Woo, A. Prorok, "Docking Multirotors in Close Proximity using Learnt Downwash Models," arXiv:2311.13988. https://arxiv.org/abs/2311.13988
+- **[Moldagalieva24]** A. Moldagalieva, J. Ortiz-Haro, M. Toussaint, W. Hönig, "db-CBS: Discontinuity-Bounded Conflict-Based Search for Multi-Robot Kinodynamic Motion Planning," *Proc. IEEE ICRA*, 2024. arXiv:2309.16445
+- **[Yakovlev17]** K. Yakovlev, A. Andreychuk, "Any-Angle Pathfinding for Multiple Agents Based on SIPP Algorithm," *Proc. ICAPS*, 2017. https://ojs.aaai.org/index.php/ICAPS/article/view/13856
+- **[Yakovlev21]** K. Yakovlev, A. Andreychuk, "Towards Time-Optimal Any-Angle Path Planning With Dynamic Obstacles," arXiv:2104.06681, 2021.
+- **[Kerimov25]** Kerimov, Onegin, K. Yakovlev, "Safe Interval Randomized Path Planning for Manipulators" (SI-RRT), *Proc. ICAPS*, 2025. arXiv:2412.19567
+- **[Sunil15]** E. Sunil, J. Hoekstra, J. Ellerbroek, et al., "Metropolis: Relating Airspace Structure and Capacity for Extreme Traffic Densities," *ATM Seminar*, 2015. https://core.ac.uk/download/50530617.pdf
+- **[Sunil-Layers]** "How Do Layered Airspace Design Parameters Affect Airspace Capacity and Safety?" TU Delft. https://repository.tudelft.nl/record/uuid:37969f88-44be-4435-aaa4-20185d548827
+- **[Badea23]** C. Badea et al., Metropolis II tactical conflict resolution study, *Aerospace*, 2023. https://research.tudelft.nl/files/151584589/aerospace_10_00423_v2.pdf
+- **[CORDIS-M2]** Metropolis II project reporting (EU CORDIS 892928). https://cordis.europa.eu/project/id/892928/reporting
+- **[TUD-RL-Layer]** "Using Reinforcement Learning in a Layered Airspace to Improve Layer Change Decision," TU Delft. https://repository.tudelft.nl/record/uuid:96dd123f-e8d0-415a-a216-a96d393acf8a
+- **[TUD-RL-Struct]** "Using Reinforcement Learning to Improve Airspace Structuring in an Urban Environment," TU Delft. https://repository.tudelft.nl/record/uuid:3dc8292d-d5a9-4667-88e7-cd3c891e8188
+- **[Sacharny-Lanes]** D. Sacharny, T. C. Henderson, et al., *Lane-Based Unmanned Aircraft Systems Traffic Management*, Springer, 2022; tech report UUCS-20-010a. https://users.cs.utah.edu/docs/techreports/2020/abstracts/UUCS-20-010a.pdf
+- **[CityU-Routes]** "Pre-planned Air Routes or Dynamic 4D Trajectories? A Comparative Study," City University of Hong Kong. https://scholars.cityu.edu.hk/en/publications/pre-planned-air-routes-or-dynamic-4d-trajectories-a-comparative-s/
+- **[Drones24]** Free-flight vs. structured routes under airspace constraints, *Drones*, Oct. 2024. https://doaj.org/article/90c08d7aa87c44bba5fbee2b7e390928
+- **[USN-Corridor]** "Analysis of Corridor Type Routing in Unmanned Air Traffic Management (UTM)," USN thesis. https://openarchive.usn.no/usn-xmlui/handle/11250/2823973
+- **[ASTM-F3548]** ASTM F3548-21, *Standard Specification for UAS Traffic Management (UTM) UAS Service Supplier (USS) Interoperability*, ASTM International, 2021. (Not read in full — cite the specific clause after checking.)
+- **[Chin21]** C. Chin, K. Gopalakrishnan, M. Egorov, A. Evans, H. Balakrishnan, "Efficiency and Fairness in Unmanned Air Traffic Flow Management," *IEEE Transactions on Intelligent Transportation Systems*, 2021. https://dspace.mit.edu/handle/1721.1/145272
+- **[Evans20]** A. Evans, M. Egorov, S. Munn, "Fairness in Decentralized Strategic Deconfliction in UTM," AIAA, 2020 (cited via [Seuken22]; not read).
+- **[Seuken22]** S. Seuken, P. Friedrich, L. Dierks, "Market Design for Drone Traffic Management," *Proc. AAAI*, 2022. arXiv:2110.13784
+- **[NASA-UTM-Priority]** NASA UTM priority operations report, NTRS 20205006337. https://ntrs.nasa.gov/citations/20205006337
+- **[UPC-ATFM]** ATFM linear holding: ground vs airborne holding fuel cost, UPC. https://upcommons.upc.edu/bitstreams/ed710379-4f22-4f9d-9491-e4a2fca2712e/download
+- **[Cranfield-UTM]** "Rule-Based Conflict Management for Unmanned Traffic Management Scenarios," Cranfield University. https://dspace.lib.cranfield.ac.uk/handle/1826/16864
+- **[Ren-MOSIPP]** Z. Ren, S. Rathinam, M. Likhachev, H. Choset, "Multi-Objective Safe-Interval Path Planning with Dynamic Obstacles." https://par.nsf.gov/biblio/10354020 ; MO-CBS with SIPP: arXiv:2108.00745
+- **[Dorling16]** K. Dorling et al., "Vehicle Routing Problems for Drone Delivery," arXiv:1608.02305, 2016 (validated hover energy model).
+- **[EnergyBench21]** Benchmark of drone energy consumption models on 209 delivery flights, arXiv:2103.13313.
+- **[ATRDS26]** Pre-tactical conflict management as a multi-agent contextual bandit (ground delay / speed / altitude rerouting), ATRDS 2026. https://bpb-us-w2.wpmucdn.com/web.seas.gwu.edu/dist/9/15/files/2026/06/ATRDS_2026_paper_128-final.pdf
+- **[TUD-Departure24]** "Comparison of Strategic Conflict Prevention Methods for Departure Planning in Drone Delivery," TU Delft / NLR, DASC 2024. https://repository.tudelft.nl/record/uuid:96a1b283-d714-43b9-8490-e7f0b7e698b7
+- **[EU-2021/664]** Commission Implementing Regulation (EU) 2021/664 on a regulatory framework for the U-space, Art. 6 and Annex IV. https://eur-lex.europa.eu/eli/reg_impl/2021/664/oj/eng
+- **[GCAA-News]** "Drone use in UAE restricted to residents with valid permits," *The National*, Jan. 2025. https://www.thenationalnews.com/news/uae/2025/01/09/drone-restrictions-permits-gcaa/
+- **[Mondaq-GCAA]** "UAE GCAA Issues New Regulation on Unmanned Aircraft Systems" (CAR Part IV summary). https://www.mondaq.com/uk/aviation/534062/uae-gcaa-issues-new-regulation-on-unmanned-aircraft-systems

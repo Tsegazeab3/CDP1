@@ -1,0 +1,434 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <title>U-Space Pre-Flight Drone Registration Form</title>
+  <style>
+    :root {
+      --bg: #0f172a;
+      --card-bg: #1e293b;
+      --accent: #0ea5e9;
+      --accent-hover: #38bdf8;
+      --text: #f8fafc;
+      --text-muted: #94a3b8;
+      --border: #334155;
+      --success: #10b981;
+      --danger: #ef4444;
+      --scout: #00e5ff;
+      --courier: #10b981;
+      --heavylift: #f97316;
+      --micro: #a855f7;
+    }
+    * { box-sizing: border-box; margin: 0; padding: 0; }
+    body {
+      font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, Oxygen, Ubuntu, Cantarell, sans-serif;
+      background: var(--bg);
+      color: var(--text);
+      line-height: 1.5;
+      padding: 2rem 1rem;
+    }
+    .container {
+      max-width: 960px;
+      margin: 0 auto;
+    }
+    header {
+      margin-bottom: 2rem;
+      border-bottom: 1px solid var(--border);
+      padding-bottom: 1rem;
+    }
+    header h1 {
+      font-size: 1.8rem;
+      color: var(--accent);
+      display: flex;
+      align-items: center;
+      gap: 0.5rem;
+    }
+    header p {
+      color: var(--text-muted);
+      margin-top: 0.3rem;
+      font-size: 0.95rem;
+    }
+    .card {
+      background: var(--card-bg);
+      border: 1px solid var(--border);
+      border-radius: 12px;
+      padding: 1.5rem;
+      margin-bottom: 1.5rem;
+      box-shadow: 0 4px 6px -1px rgba(0, 0, 0, 0.2);
+    }
+    .card h2 {
+      font-size: 1.2rem;
+      margin-bottom: 1rem;
+      color: var(--accent-hover);
+      display: flex;
+      align-items: center;
+      gap: 0.5rem;
+      border-bottom: 1px dashed var(--border);
+      padding-bottom: 0.5rem;
+    }
+    .grid {
+      display: grid;
+      grid-template-columns: repeat(auto-fit, minmax(260px, 1fr));
+      gap: 1.2rem;
+    }
+    .field {
+      display: flex;
+      flex-direction: column;
+      gap: 0.35rem;
+    }
+    label {
+      font-size: 0.85rem;
+      font-weight: 600;
+      color: var(--text-muted);
+      text-transform: uppercase;
+      letter-spacing: 0.5px;
+    }
+    input, select, textarea {
+      background: #0b1329;
+      border: 1px solid var(--border);
+      color: var(--text);
+      padding: 0.65rem 0.85rem;
+      border-radius: 6px;
+      font-size: 0.95rem;
+      transition: border-color 0.2s;
+    }
+    input:focus, select:focus, textarea:focus {
+      outline: none;
+      border-color: var(--accent);
+      box-shadow: 0 0 0 2px rgba(14, 165, 233, 0.2);
+    }
+    .helper {
+      font-size: 0.75rem;
+      color: var(--text-muted);
+    }
+    .badge {
+      display: inline-block;
+      padding: 0.2rem 0.6rem;
+      border-radius: 9999px;
+      font-size: 0.75rem;
+      font-weight: 700;
+      text-transform: uppercase;
+    }
+    .badge-MICRO { background: rgba(168, 85, 247, 0.2); color: var(--micro); border: 1px solid var(--micro); }
+    .badge-SCOUT { background: rgba(0, 229, 255, 0.2); color: var(--scout); border: 1px solid var(--scout); }
+    .badge-COURIER { background: rgba(16, 185, 129, 0.2); color: var(--courier); border: 1px solid var(--courier); }
+    .badge-HEAVY_LIFT { background: rgba(249, 115, 22, 0.2); color: var(--heavylift); border: 1px solid var(--heavylift); }
+
+    .btn-group {
+      display: flex;
+      gap: 1rem;
+      margin-top: 1.5rem;
+      flex-wrap: wrap;
+    }
+    button {
+      padding: 0.75rem 1.5rem;
+      border-radius: 8px;
+      font-weight: 600;
+      font-size: 0.95rem;
+      cursor: pointer;
+      border: none;
+      transition: all 0.2s;
+      display: inline-flex;
+      align-items: center;
+      gap: 0.5rem;
+    }
+    .btn-primary {
+      background: var(--accent);
+      color: #000;
+    }
+    .btn-primary:hover {
+      background: var(--accent-hover);
+    }
+    .btn-secondary {
+      background: #334155;
+      color: var(--text);
+    }
+    .btn-secondary:hover {
+      background: #475569;
+    }
+    pre {
+      background: #090d16;
+      border: 1px solid var(--border);
+      padding: 1rem;
+      border-radius: 8px;
+      overflow-x: auto;
+      font-size: 0.85rem;
+      color: #38bdf8;
+      max-height: 400px;
+    }
+    .highlight-preset {
+      background: rgba(14, 165, 233, 0.1);
+      border: 1px solid var(--accent);
+      padding: 1rem;
+      border-radius: 8px;
+      margin-bottom: 1.5rem;
+    }
+  </style>
+</head>
+<body>
+  <div class="container">
+    <header>
+      <h1>🛸 U-Space Pre-Flight Drone Registration</h1>
+      <p>Strategic 4D UTM Airspace Entry &bull; Compliance: EU 2021/664 Art. 6 &bull; GCAA CAR Part IV &bull; ASTM F3548-21 (Decision D14)</p>
+    </header>
+
+    <div class="highlight-preset">
+      <label for="datasetSelector" style="color: var(--accent); font-size: 0.95rem;">⚡ Auto-Fill From Verified Drone Specifications Dataset:</label>
+      <div style="display: flex; gap: 1rem; margin-top: 0.5rem; flex-wrap: wrap;">
+        <select id="datasetSelector" style="flex: 1; min-width: 280px; font-weight: bold; background: #0f172a;">
+          <option value="">-- Choose a Drone Model to Pull Specifications --</option>
+        </select>
+        <button type="button" class="btn-secondary" onclick="loadSelectedSpec()">Pull Specifications</button>
+      </div>
+      <div id="modelCategoryBadge" style="margin-top: 0.5rem;"></div>
+    </div>
+
+    <form id="registrationForm">
+      <!-- Section 1 -->
+      <div class="card">
+        <h2>1. Identity & Operator Accountability</h2>
+        <div class="grid">
+          <div class="field">
+            <label for="drone_id">Drone Unique ID / Remote ID *</label>
+            <input type="text" id="drone_id" required value="ARE-DXB-UAV-001" placeholder="e.g. UAE-DXB-UAV-001">
+            <span class="helper">Broadcast Remote ID (ANSI/CTA-2063-A) or Serial</span>
+          </div>
+          <div class="field">
+            <label for="operator_id">Operator Registration ID *</label>
+            <input type="text" id="operator_id" required value="ARE-GCAA-OP-7749" placeholder="e.g. ARE-GCAA-OP-7749">
+            <span class="helper">U-Space Certified Operator Certificate</span>
+          </div>
+          <div class="field">
+            <label for="model_name">Airframe Model Name *</label>
+            <input type="text" id="model_name" required value="DJI Matrice 350 RTK">
+          </div>
+          <div class="field">
+            <label for="drone_class">Airspace Class *</label>
+            <select id="drone_class" required>
+              <option value="SCOUT">SCOUT (Agile, < 2kg)</option>
+              <option value="COURIER" selected>COURIER (Medium Survey / Cargo, 2-10kg)</option>
+              <option value="HEAVY_LIFT">HEAVY_LIFT (Heavy Logistics, > 10kg)</option>
+              <option value="MICRO">MICRO (Sub-100g Academic / Swarm)</option>
+            </select>
+            <span class="helper">Governs vertical band allocation (Decision D2)</span>
+          </div>
+        </div>
+      </div>
+
+      <!-- Section 2 -->
+      <div class="card">
+        <h2>2. Propulsion & Physical Dimensions (Momentum Theory / Downwash D1)</h2>
+        <div class="grid">
+          <div class="field">
+            <label for="empty_mass_kg">Empty Mass with Battery (kg) *</label>
+            <input type="number" step="0.001" id="empty_mass_kg" required value="6.47">
+            <span class="helper">All-up mass without payload</span>
+          </div>
+          <div class="field">
+            <label for="mtow_kg">Max Takeoff Weight MTOW (kg) *</label>
+            <input type="number" step="0.01" id="mtow_kg" required value="9.20">
+          </div>
+          <div class="field">
+            <label for="payload_capacity_kg">Max Payload Capacity (kg) *</label>
+            <input type="number" step="0.01" id="payload_capacity_kg" required value="2.73">
+          </div>
+          <div class="field">
+            <label for="rotor_count">Rotor Count *</label>
+            <input type="number" id="rotor_count" required value="4">
+            <span class="helper">4 = Quad, 6 = Hex, 8 = Octo</span>
+          </div>
+          <div class="field">
+            <label for="rotor_diameter_m">Rotor Diameter (m) *</label>
+            <input type="number" step="0.001" id="rotor_diameter_m" required value="0.533">
+            <span class="helper">Propeller blade span in meters</span>
+          </div>
+          <div class="field">
+            <label for="physical_radius_m">Bounding Physical Radius (m) *</label>
+            <input type="number" step="0.01" id="physical_radius_m" required value="0.60">
+            <span class="helper">Center to outer blade tip</span>
+          </div>
+        </div>
+      </div>
+
+      <!-- Section 3 -->
+      <div class="card">
+        <h2>3. Energy & Battery Subsystem (Feasibility Range Checks D12)</h2>
+        <div class="grid">
+          <div class="field">
+            <label for="battery_capacity_wh">Battery Usable Energy (Wh) *</label>
+            <input type="number" step="0.1" id="battery_capacity_wh" required value="526.4">
+            <span class="helper">Total pack energy (Watt-hours)</span>
+          </div>
+          <div class="field">
+            <label for="battery_voltage_v">Nominal Bus Voltage (V) *</label>
+            <input type="number" step="0.1" id="battery_voltage_v" required value="44.76">
+          </div>
+          <div class="field">
+            <label for="battery_type">Battery Cell Chemistry</label>
+            <input type="text" id="battery_type" value="Li-ion 12S">
+          </div>
+        </div>
+      </div>
+
+      <!-- Section 4 -->
+      <div class="card">
+        <h2>4. Kinodynamic Bounds & Sensor Profile (D7 & D1)</h2>
+        <div class="grid">
+          <div class="field">
+            <label for="max_speed_ms">Max Operational Speed (m/s) *</label>
+            <input type="number" step="0.5" id="max_speed_ms" required value="23.0">
+          </div>
+          <div class="field">
+            <label for="max_accel_ms2">Max Acceleration (m/s²) *</label>
+            <input type="number" step="0.1" id="max_accel_ms2" required value="4.0">
+          </div>
+          <div class="field">
+            <label for="max_climb_ms">Max Climb Rate (m/s) *</label>
+            <input type="number" step="0.1" id="max_climb_ms" required value="6.0">
+          </div>
+          <div class="field">
+            <label for="max_descent_ms">Max Descent Rate (m/s) *</label>
+            <input type="number" step="0.1" id="max_descent_ms" required value="5.0">
+          </div>
+          <div class="field">
+            <label for="sensor_profile">Navigation Sensor Profile *</label>
+            <select id="sensor_profile" required>
+              <option value="RTK_GPS" selected>RTK_GPS (Centimeter, ±0.08m, 6.0m bubble)</option>
+              <option value="UWB">UWB (Decimeter, ±0.15m, 2.5m bubble)</option>
+              <option value="STD_GPS">STD_GPS (Standard GNSS, ±2.8m, 25.0m bubble)</option>
+            </select>
+          </div>
+          <div class="field">
+            <label for="c2_link_type">Primary C2 Protocol</label>
+            <input type="text" id="c2_link_type" value="DJI O3 Enterprise / 4G Cellular">
+          </div>
+        </div>
+      </div>
+
+      <div class="btn-group">
+        <button type="submit" class="btn-primary">💾 Generate Registration Record</button>
+        <button type="button" class="btn-secondary" onclick="downloadJSON()">📥 Download Registration JSON</button>
+        <button type="button" class="btn-secondary" onclick="copyJSON()">📋 Copy JSON</button>
+      </div>
+    </form>
+
+    <div class="card" style="margin-top: 1.5rem;">
+      <h2>Output: Server Registration Payload (JSON)</h2>
+      <pre id="jsonOutput">// Click 'Generate Registration Record' or pull a drone model above</pre>
+    </div>
+  </div>
+
+  <script>
+    let droneDataset = {};
+
+    // Load dataset from local JSON
+    fetch('drone_specs_dataset.json')
+      .then(res => res.json())
+      .then(data => {
+        droneDataset = data;
+        populateDropdown();
+      })
+      .catch(err => {
+        console.warn("Could not load drone_specs_dataset.json via fetch, using fallback data", err);
+      });
+
+    function populateDropdown() {
+      const select = document.getElementById('datasetSelector');
+      select.innerHTML = '<option value="">-- Choose a Drone Model to Pull Specifications --</option>';
+      for (const [key, spec] of Object.entries(droneDataset)) {
+        const opt = document.createElement('option');
+        opt.value = key;
+        opt.textContent = `${spec.model_name} (${spec.drone_class} - ${spec.manufacturer})`;
+        select.appendChild(opt);
+      }
+    }
+
+    function loadSelectedSpec() {
+      const key = document.getElementById('datasetSelector').value;
+      if (!key || !droneDataset[key]) return;
+      const spec = droneDataset[key];
+
+      document.getElementById('model_name').value = spec.model_name;
+      document.getElementById('drone_class').value = spec.drone_class;
+      document.getElementById('empty_mass_kg').value = spec.empty_mass_kg;
+      document.getElementById('mtow_kg').value = spec.mtow_kg;
+      document.getElementById('payload_capacity_kg').value = spec.payload_capacity_kg;
+      document.getElementById('rotor_count').value = spec.rotor_count;
+      document.getElementById('rotor_diameter_m').value = spec.rotor_diameter_m;
+      document.getElementById('physical_radius_m').value = spec.physical_radius_m;
+      document.getElementById('battery_capacity_wh').value = spec.battery_capacity_wh;
+      document.getElementById('battery_voltage_v').value = spec.battery_voltage_v;
+      document.getElementById('battery_type').value = spec.battery_type;
+      document.getElementById('max_speed_ms').value = spec.max_speed_ms;
+      document.getElementById('max_accel_ms2').value = spec.max_accel_ms2;
+      document.getElementById('max_climb_ms').value = spec.max_climb_ms;
+      document.getElementById('max_descent_ms').value = spec.max_descent_ms;
+      document.getElementById('sensor_profile').value = spec.default_sensor_profile;
+      document.getElementById('c2_link_type').value = spec.c2_link_type;
+
+      const badgeContainer = document.getElementById('modelCategoryBadge');
+      badgeContainer.innerHTML = `<span class="badge badge-${spec.drone_class}">${spec.drone_class}</span> <strong style="color: #94a3b8; font-size: 0.85rem;">${spec.category}</strong> &bull; <em style="color: #64748b; font-size: 0.85rem;">${spec.notes}</em>`;
+
+      updateJSON();
+    }
+
+    function buildPayload() {
+      return {
+        drone_id: document.getElementById('drone_id').value,
+        operator_id: document.getElementById('operator_id').value,
+        model_name: document.getElementById('model_name').value,
+        drone_class: document.getElementById('drone_class').value,
+        empty_mass_kg: parseFloat(document.getElementById('empty_mass_kg').value),
+        mtow_kg: parseFloat(document.getElementById('mtow_kg').value),
+        payload_capacity_kg: parseFloat(document.getElementById('payload_capacity_kg').value),
+        rotor_count: parseInt(document.getElementById('rotor_count').value),
+        rotor_diameter_m: parseFloat(document.getElementById('rotor_diameter_m').value),
+        physical_radius_m: parseFloat(document.getElementById('physical_radius_m').value),
+        battery_capacity_wh: parseFloat(document.getElementById('battery_capacity_wh').value),
+        battery_voltage_v: parseFloat(document.getElementById('battery_voltage_v').value),
+        battery_type: document.getElementById('battery_type').value,
+        max_speed_ms: parseFloat(document.getElementById('max_speed_ms').value),
+        max_accel_ms2: parseFloat(document.getElementById('max_accel_ms2').value),
+        max_climb_ms: parseFloat(document.getElementById('max_climb_ms').value),
+        max_descent_ms: parseFloat(document.getElementById('max_descent_ms').value),
+        sensor_profile: document.getElementById('sensor_profile').value,
+        c2_link_type: document.getElementById('c2_link_type').value,
+        status: "REGISTERED",
+        registered_at: new Date().toISOString()
+      };
+    }
+
+    function updateJSON() {
+      const payload = buildPayload();
+      document.getElementById('jsonOutput').textContent = JSON.stringify(payload, null, 2);
+    }
+
+    document.getElementById('registrationForm').addEventListener('submit', (e) => {
+      e.preventDefault();
+      updateJSON();
+      alert("Registration record validated and generated successfully!");
+    });
+
+    function downloadJSON() {
+      const payload = buildPayload();
+      const blob = new Blob([JSON.stringify(payload, null, 2)], { type: 'application/json' });
+      const url = URL.createObjectURL(blob);
+      const a = document.createElement('a');
+      a.href = url;
+      a.download = `${payload.drone_id}_registration.json`;
+      a.click();
+      URL.revokeObjectURL(url);
+    }
+
+    function copyJSON() {
+      const text = document.getElementById('jsonOutput').textContent;
+      navigator.clipboard.writeText(text).then(() => {
+        alert("Registration JSON copied to clipboard!");
+      });
+    }
+
+    document.getElementById('datasetSelector').addEventListener('change', loadSelectedSpec);
+  </script>
+</body>
+</html>

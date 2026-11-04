@@ -19,50 +19,54 @@ class TestStrategicOptimizer(unittest.TestCase):
             max_speed_ms=15.0,
             max_accel_ms2=4.0,
             dt=0.2,
-            horizon_steps=40,
+            horizon_steps=120,
             num_samples=64,
             num_diffuse_steps=15,
             max_iterations=4,
         )
 
-        # 4-UAV crossing scenario at identical altitude (Z=50m) to force conflict resolution
+        # 4-UAV crossing scenario at identical altitude (50 m, NED z = -50) to force conflict resolution
         cls.starts = np.array([
-            [-100.0,    0.0, 50.0, 0.0, 0.0, 0.0],  # West -> East
-            [ 100.0,    0.0, 50.0, 0.0, 0.0, 0.0],  # East -> West
-            [   0.0, -100.0, 50.0, 0.0, 0.0, 0.0],  # South -> North
-            [   0.0,  100.0, 50.0, 0.0, 0.0, 0.0],  # North -> South
+            [-100.0,    0.0, -50.0, 0.0, 0.0, 0.0],  # West -> East
+            [ 100.0,    0.0, -50.0, 0.0, 0.0, 0.0],  # East -> West
+            [   0.0, -100.0, -50.0, 0.0, 0.0, 0.0],  # South -> North
+            [   0.0,  100.0, -50.0, 0.0, 0.0, 0.0],  # North -> South
         ])
         cls.goals = np.array([
-            [ 100.0,    0.0, 50.0, 0.0, 0.0, 0.0],
-            [-100.0,    0.0, 50.0, 0.0, 0.0, 0.0],
-            [   0.0,  100.0, 50.0, 0.0, 0.0, 0.0],
-            [   0.0, -100.0, 50.0, 0.0, 0.0, 0.0],
+            [ 100.0,    0.0, -50.0, 0.0, 0.0, 0.0],
+            [-100.0,    0.0, -50.0, 0.0, 0.0, 0.0],
+            [   0.0,  100.0, -50.0, 0.0, 0.0, 0.0],
+            [   0.0, -100.0, -50.0, 0.0, 0.0, 0.0],
         ])
 
     def test_sipp_planner(self):
         """Tests Safe Interval Path Planning (Phillips & Likhachev ICRA '11)."""
         res = self.optimizer.plan(self.starts, self.goals, method="sipp")
-        self.assertEqual(res.trajectories.shape, (40, 4, 6))
+        self.assertEqual(res.trajectories.shape, (120, 4, 6))
         self.assertGreater(res.min_separation_m, 2.0)
+        self.assertEqual(res.failed_agents, [])
+        self.assertEqual(res.metrics.separation_violations, 0)
+        self.assertEqual(res.metrics.summary()["accel_limit_exceeded_s"], 0.0)
+        self.assertEqual(res.metrics.summary()["reached_goal"], 4)
         print(f"[SIPP Test]  Min separation: {res.min_separation_m:.2f} m | Compute: {res.compute_time_s:.2f} s")
 
     def test_d4orm_planner(self):
         result = self.optimizer.plan(self.starts, self.goals, method="d4orm", seed=42)
         self.assertEqual(result.method, "d4orm")
-        self.assertEqual(result.trajectories.shape, (40, 4, 6))
+        self.assertEqual(result.trajectories.shape, (120, 4, 6))
         self.assertGreater(result.min_separation_m, 0.0)
         print(f"\n[D4orm Test] Min separation: {result.min_separation_m:.2f} m | Compute: {result.compute_time_s:.2f} s")
 
     def test_mppi_planner(self):
         result = self.optimizer.plan(self.starts, self.goals, method="mppi", seed=42)
         self.assertEqual(result.method, "mppi")
-        self.assertEqual(result.trajectories.shape, (40, 4, 6))
+        self.assertEqual(result.trajectories.shape, (120, 4, 6))
         print(f"[MPPI Test]  Min separation: {result.min_separation_m:.2f} m | Compute: {result.compute_time_s:.2f} s")
 
     def test_cem_planner(self):
         result = self.optimizer.plan(self.starts, self.goals, method="cem", seed=42)
         self.assertEqual(result.method, "cem")
-        self.assertEqual(result.trajectories.shape, (40, 4, 6))
+        self.assertEqual(result.trajectories.shape, (120, 4, 6))
         print(f"[CEM Test]   Min separation: {result.min_separation_m:.2f} m | Compute: {result.compute_time_s:.2f} s")
 
     def test_straight_line_baseline(self):
@@ -91,23 +95,23 @@ def run_ablation_comparison():
         max_speed_ms=15.0,
         max_accel_ms2=4.0,
         dt=0.2,
-        horizon_steps=40,
+        horizon_steps=120,
         num_samples=64,
         num_diffuse_steps=15,
         max_iterations=4,
     )
 
     starts = np.array([
-        [-100.0,    0.0, 50.0, 0.0, 0.0, 0.0],
-        [ 100.0,    0.0, 50.0, 0.0, 0.0, 0.0],
-        [   0.0, -100.0, 50.0, 0.0, 0.0, 0.0],
-        [   0.0,  100.0, 50.0, 0.0, 0.0, 0.0],
+        [-100.0,    0.0, -50.0, 0.0, 0.0, 0.0],
+        [ 100.0,    0.0, -50.0, 0.0, 0.0, 0.0],
+        [   0.0, -100.0, -50.0, 0.0, 0.0, 0.0],
+        [   0.0,  100.0, -50.0, 0.0, 0.0, 0.0],
     ])
     goals = np.array([
-        [ 100.0,    0.0, 50.0, 0.0, 0.0, 0.0],
-        [-100.0,    0.0, 50.0, 0.0, 0.0, 0.0],
-        [   0.0,  100.0, 50.0, 0.0, 0.0, 0.0],
-        [   0.0, -100.0, 50.0, 0.0, 0.0, 0.0],
+        [ 100.0,    0.0, -50.0, 0.0, 0.0, 0.0],
+        [-100.0,    0.0, -50.0, 0.0, 0.0, 0.0],
+        [   0.0,  100.0, -50.0, 0.0, 0.0, 0.0],
+        [   0.0, -100.0, -50.0, 0.0, 0.0, 0.0],
     ])
 
     methods = ["straight", "sipp", "cem", "mppi", "d4orm"]

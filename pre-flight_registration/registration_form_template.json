@@ -1,0 +1,123 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "title": "USpaceUASPreFlightRegistrationRecord",
+  "description": "Standardized Pre-Flight Drone Registration Form Template for Strategic 4D UTM Airspace Management (conforming to EU 2021/664 Art. 6, GCAA Part IV, and ASTM F3548-21 Decision D14).",
+  "type": "object",
+  "required": [
+    "drone_id",
+    "operator_id",
+    "drone_class",
+    "empty_mass_kg",
+    "rotor_count",
+    "rotor_diameter_m",
+    "battery_capacity_wh",
+    "max_speed_ms",
+    "max_accel_ms2",
+    "max_climb_ms",
+    "physical_radius_m",
+    "sensor_profile"
+  ],
+  "properties": {
+    "drone_id": {
+      "type": "string",
+      "description": "Unique serial number, Remote ID (ANSI/CTA-2063-A), or hardware registration key.",
+      "examples": ["UAE-DXB-UAV-001", "DJI-M350-1581F4B", "LITEWING-007"]
+    },
+    "operator_id": {
+      "type": "string",
+      "description": "Certified UAS Operator ID under civil aviation authority (e.g. EASA or UAE GCAA).",
+      "examples": ["ARE-GCAA-OP-7749", "EASA-FRA-OP-10492"]
+    },
+    "model_name": {
+      "type": "string",
+      "description": "Commercial manufacturer model name (can be auto-populated from specifications dataset).",
+      "examples": ["DJI Matrice 350 RTK", "Freefly Alta X", "DJI Mavic 3 Enterprise (M3E)", "LiteWing ESP32-S3"]
+    },
+    "drone_class": {
+      "type": "string",
+      "enum": ["MICRO", "SCOUT", "COURIER", "HEAVY_LIFT"],
+      "description": "Standardized UTM vehicle class determining priority, kinodynamic bounds, and airspace band compatibility."
+    },
+    "empty_mass_kg": {
+      "type": "number",
+      "minimum": 0.01,
+      "maximum": 500.0,
+      "description": "All-up empty aircraft mass including standard flight batteries (excluding payload), in kilograms. Used for momentum theory downwash calculations (Decision D1)."
+    },
+    "mtow_kg": {
+      "type": "number",
+      "minimum": 0.01,
+      "maximum": 1000.0,
+      "description": "Maximum Takeoff Weight (MTOW) certified by manufacturer, in kilograms."
+    },
+    "payload_capacity_kg": {
+      "type": "number",
+      "minimum": 0.0,
+      "maximum": 500.0,
+      "description": "Maximum permissible operational payload mass in kilograms."
+    },
+    "rotor_count": {
+      "type": "integer",
+      "minimum": 3,
+      "maximum": 32,
+      "description": "Number of propulsion rotors (e.g. 4 for quadcopter, 6 for hexacopter, 8 for coaxial octocopter)."
+    },
+    "rotor_diameter_m": {
+      "type": "number",
+      "minimum": 0.02,
+      "maximum": 3.0,
+      "description": "Diameter of an individual propeller blade in meters. Used to calculate actuator disk area."
+    },
+    "battery_capacity_wh": {
+      "type": "number",
+      "minimum": 0.5,
+      "maximum": 20000.0,
+      "description": "Total usable onboard battery energy capacity in Watt-hours (Wh). Used for pre-flight energy feasibility checks."
+    },
+    "battery_voltage_v": {
+      "type": "number",
+      "minimum": 3.0,
+      "maximum": 120.0,
+      "description": "Nominal battery pack bus voltage in Volts."
+    },
+    "max_speed_ms": {
+      "type": "number",
+      "minimum": 1.0,
+      "maximum": 50.0,
+      "description": "Maximum allowable operational horizontal velocity in meters per second (m/s)."
+    },
+    "max_accel_ms2": {
+      "type": "number",
+      "minimum": 0.5,
+      "maximum": 20.0,
+      "description": "Maximum allowable horizontal acceleration limit in m/s²."
+    },
+    "max_climb_ms": {
+      "type": "number",
+      "minimum": 0.5,
+      "maximum": 15.0,
+      "description": "Maximum allowable vertical ascent rate in m/s."
+    },
+    "max_descent_ms": {
+      "type": "number",
+      "minimum": 0.5,
+      "maximum": 15.0,
+      "description": "Maximum allowable vertical descent rate in m/s."
+    },
+    "physical_radius_m": {
+      "type": "number",
+      "minimum": 0.03,
+      "maximum": 5.0,
+      "description": "Geometric collision bounding radius: distance from drone center of mass to outermost propeller tip in meters (Decision D1)."
+    },
+    "sensor_profile": {
+      "type": "string",
+      "enum": ["UWB", "RTK_GPS", "STD_GPS"],
+      "description": "Onboard positioning sensor navigation accuracy profile, defining the Total System Error (TSE) and required safety envelope."
+    },
+    "c2_link_type": {
+      "type": "string",
+      "description": "Command and control primary link protocol (e.g. O3 Enterprise, 4G/5G Cellular, WiFi, RFD900)."
+    }
+  }
+}

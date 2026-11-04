@@ -12,11 +12,11 @@ The system implements a **three-tier safety architecture** designed to ensure sa
 ```mermaid
 flowchart TD
     subgraph Layer1["Layer 1: Strategic Deconfliction (Pre-Flight Global 4D Optimization)"]
-        D4ORM["D4ORM / D4ORM-D (Reverse Diffusion Denoising)"]
+        D4ORM["D4ORM / D4ORM-D (learning-free diffusion denoising)"]
         SIPP["SIPP (Safe Interval Path Planning)"]
         MPPI["MPPI (Model Predictive Path Integral)"]
         CEM["CEM (Cross-Entropy Method)"]
-        Straight["Straight-Line (ASTM F3548-21 Baseline)"]
+        Straight["Straight-Line (uncoordinated reference)"]
     end
 
     subgraph Layer2["Layer 2: Tactical Deconfliction (In-Flight Reactive Avoidance)"]
@@ -53,33 +53,45 @@ All strategic algorithms are unified under the `StrategicTrajectoryOptimizer` in
 
 | Algorithm | Type | Theoretical Basis & Reference | Best Use Case | Typical Compute Time |
 | :--- | :--- | :--- | :--- | :--- |
-| **D4ORM / D4ORM-D** | Score-Based Diffusion | Ho et al. 2020, Song et al. 2020, arXiv:2609.35651 | Global swarm coordination in highly congested airspace | $2.0 - 3.5\,\text{s}$ (JAX vectorized) |
-| **SIPP** | Safe Interval Planning | Phillips & Likhachev, ICRA 2011 | Fast sequential deconfliction with provable safety guarantees | $\approx 0.01 - 0.03\,\text{s}$ |
-| **MPPI** | Path Integral Sampling | Williams et al., IEEE T-RO 2017 | Non-convex dynamic obstacle avoidance | $2.0 - 2.5\,\text{s}$ (JAX vectorized) |
-| **CEM** | Elite Quantile Sampling | De Boer et al., Annals of OR 2005 | Stochastic trajectory optimization | $2.0 - 3.0\,\text{s}$ (JAX vectorized) |
-| **Straight-Line** | Direct Interpolation | ASTM F3548-21 UTM Baseline Standard | Unmitigated collision risk benchmark | $< 0.001\,\text{s}$ |
+| **D4ORM / D4ORM-D** | Learning-free diffusion denoising (Monte Carlo score ascent) | Zhang et al., IEEE T-RO 2026, arXiv:2609.35651 | Joint coordination of the whole fleet | $\approx 2\text{–}4\,\text{s}$ (JAX, 64 samples, CPU) |
+| **SIPP** | Prioritised safe-interval search | Phillips & Likhachev, ICRA 2011 | Fast drone-by-drone deconfliction against committed plans | $\approx 0.2\text{–}2.5\,\text{s}$ |
+| **MPPI** | MPPI-style offline sampling optimiser | Williams et al., IEEE T-RO 2018 | Sampling baseline (as in Zhang et al.) | $\approx 2\text{–}4\,\text{s}$ (JAX) |
+| **CEM** | Elite-quantile sampling | De Boer et al., Annals of OR 2005 | Sampling baseline (as in Zhang et al.) | $\approx 1.5\text{–}3.5\,\text{s}$ (JAX) |
+| **Straight-Line** | Direct interpolation, no coordination | — (reference only) | Shows the unmitigated conflict level | $< 0.01\,\text{s}$ |
 
-### 2.1 D4ORM (Model-Based Diffusion Denoising)
-Formulates trajectory generation as reverse stochastic differential equation (SDE) sampling:
-$$\mathbf{x}_{k-1} = \frac{1}{\sqrt{\alpha_k}} \left( \mathbf{x}_k - \frac{1 - \alpha_k}{\sqrt{1 - \bar{\alpha}_k}} \boldsymbol{\epsilon}_\theta(\mathbf{x}_k, k) \right) + \sigma_k \mathbf{z}$$
-Conditioned on guidance gradients for goal attraction, inter-UAV separation ($d_{ij} \ge R_{\text{safe}}$), and acceleration limits.
+All five share one separation rule (thrust-based ellipsoid, `airspace.py`), per-class speed / acceleration / climb limits, and one metrics engine (`airspace.compute_fleet_metrics`). See `DECISION_LOG.md` D1, D7, D12.
 
-### 2.2 SIPP (Safe Interval Path Planning)
-1. Deconstructs transit into candidate geometries with lateral and vertical spatial detour waypoints.
-2. Computes contiguous collision-free safe intervals $[t_{\text{start}}, t_{\text{end}}]$ per spatial node using dynamic obstacle projections from higher-priority committed trajectories.
-3. Executes $A^*$ search over $(cfg, interval)$ states with dynamic edge verification, minimizing total mission arrival time:
-   $$c(s, s') = t_{\text{arrival}} = t_{\text{dep}} + t_{\text{transit}}$$
-4. Smooths trajectory waypoints respecting individual drone maximum speeds ($v \le v_{\max}$) and acceleration limits.
+### 2.1 D4ORM (learning-free diffusion denoising)
+D4ORM uses **no neural network and no gradients**. It optimises a *deformation* $\Delta U$ of the joint control sequence $U$ of all drones by Monte Carlo score ascent (Zhang et al., Alg. 1–2):
+1. Sample $M$ noisy deformations at the current noise level and roll each out through the drone dynamics.
+2. Score each rollout with the team reward $r(\tau) = \frac{1}{KH}\sum_{t,k} \big(r_{\text{goal}} + r_{\text{safe}}\big)$ (Eq. 12–14): progress towards the goal minus a penalty for every separation conflict.
+3. Estimate the score from the reward-weighted average $\bar{U}$ (Eq. 8–9):
+   $$\nabla \log p_i(U_i) \approx -\frac{U_i}{1-\bar{\alpha}_i} + \frac{\sqrt{\bar{\alpha}_i}}{1-\bar{\alpha}_i}\,\bar{U}$$
+4. Take one denoising step (Eq. 11): $U_{i-1} = \frac{1}{\sqrt{\alpha_i}}\big(U_i + (1-\bar{\alpha}_i)\nabla \log p_i(U_i)\big)$.
+5. After a full pass, apply the deformation and restart from the improved plan (iterative deformation).
 
-### 2.3 MPPI (Model Predictive Path Integral)
-Rolls out $K = 64$ trajectory samples and weights them by exponential path cost:
-$$w_k = \frac{\exp\left(-\frac{1}{\lambda} (S_k - \rho)\right)}{\sum_{j=1}^K \exp\left(-\frac{1}{\lambda} (S_j - \rho)\right)}$$
+**D4ORM-D** (Alg. 3) re-plans only drones that failed, grouped by who collides with whom; successful drones stay fixed as moving obstacles.
+
+Separation is a **soft penalty**, so D4ORM gives no formal separation guarantee; plans must be checked by the metrics engine.
+
+### 2.2 SIPP (prioritised Safe Interval Path Planning)
+1. Drones are planned one after another; earlier drones are moving obstacles for later ones.
+2. Configuration nodes: start, goal, and detour points beside and above/below the midpoint (vertical detours sized to the vertical separation, inside the managed airspace).
+3. Safe intervals $[t_{\text{start}}, t_{\text{end}}]$ per node from the committed drones, using the shared swept-ellipsoid check.
+4. $A^*$ over $(\text{node}, \text{interval})$ states minimising arrival time $c(s, s') = t_{\text{dep}} + t_{\text{transit}}$. Each edge is a rest-to-rest move that respects speed, acceleration and climb limits.
+5. Waiting in mid-air is moved to the ground (later departure) when that stays safe.
+6. If no safe plan exists within the horizon the drone stays on its pad and is reported in `failed_agents` (no colliding fallback).
+
+Guarantees hold only relative to this small detour graph and the priority order; SIPP's optimality/completeness (Phillips & Likhachev) applies to the graph, not to free 3D space.
+
+### 2.3 MPPI (offline sampling optimiser)
+Samples $K = 64$ noisy control sequences and replaces the plan with their reward-weighted average (softmax of standardised rewards, fixed sampling spread). Unlike Williams et al., there is no importance-sampling term, control smoothing or receding horizon: it is run once over the full horizon, as in the Zhang et al. baselines.
 
 ### 2.4 CEM (Cross-Entropy Method)
-Iteratively samples $K = 64$ trajectories from a Gaussian distribution, sorts by cost, selects the top elite fraction ($K_{\text{elite}} = \lceil K \cdot \alpha \rceil$), and updates mean $\boldsymbol{\mu}$ and variance $\boldsymbol{\Sigma}$.
+Iteratively samples $K = 64$ trajectories from a Gaussian distribution, keeps the top 5 % (at least 2, the elite) and refits the mean $\boldsymbol{\mu}$ and per-control spread $\boldsymbol{\sigma}$.
 
-### 2.5 Straight-Line Baseline
-Uncoordinated direct flight at constant cruise speed bounded strictly by the drone's physical limit ($v_{\text{cruise}} \le v_{\max}$). Serves to verify collision detection systems in ASTM F3548-21 UTM verification suites.
+### 2.5 Straight-Line Reference
+Uncoordinated direct flight at constant cruise speed ($v_{\text{cruise}} \le v_{\max}$). It is **not** an ASTM F3548-21 method: F3548-21 defines strategic coordination by checking 4D operational-intent overlap with first-come-first-served priority. A first-come-first-served planner on 4D intents is planned to replace this reference (DECISION_LOG D8).
 
 ### 2.6 Continuous-Time Swept Volume Conflict Detection
 To eliminate discrete-sampling blind spots ("tunneling" of fast drones through small safety bubbles between $\Delta t$ steps), the metrics engine evaluates the analytical minimum distance between linear trajectory segments over $[t, t + \Delta t]$:

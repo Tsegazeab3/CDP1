@@ -1,0 +1,71 @@
+# =============================================================================
+# PRE-FLIGHT DRONE REGISTRATION FORM TEMPLATE (DECISION D14 / EU 2021/664)
+# =============================================================================
+# This template is used by UAS operators to register airframes into the UTM
+# strategic deconfliction registry. All technical physics parameters can be
+# automatically populated by selecting a drone from the specifications dataset.
+
+# -----------------------------------------------------------------------------
+# 1. Identification & Accountability
+# -----------------------------------------------------------------------------
+drone_id: "ARE-DXB-UAV-001"          # Unique hardware serial number / Remote ID
+operator_id: "ARE-GCAA-OP-7749"      # Civil Aviation Authority Operator ID
+operator_name: "Falcon Sky Logistics"
+contact_email: "ops@falconskylogistics.ae"
+
+# -----------------------------------------------------------------------------
+# 2. Airframe Model Selection (from Specifications Dataset)
+# -----------------------------------------------------------------------------
+# Selecting a predefined model key allows auto-populating sections 3, 4, 5 & 6.
+# Available keys: dji_matrice_350_rtk, dji_mavic_3_enterprise, freefly_alta_x,
+#                 dji_flycart_30, skydio_x2e, bitcraze_crazyflie_2_1, litewing_esp32s3, etc.
+model_key: "dji_matrice_350_rtk"
+model_name: "DJI Matrice 350 RTK"
+manufacturer: "DJI"
+drone_class: "COURIER"               # Options: MICRO | SCOUT | COURIER | HEAVY_LIFT
+
+# -----------------------------------------------------------------------------
+# 3. Mass & Physical Properties (Used for Downwash & Energy Calculations)
+# -----------------------------------------------------------------------------
+empty_mass_kg: 6.47                  # Empty mass including flight batteries (kg)
+mtow_kg: 9.20                        # Maximum Takeoff Weight (kg)
+payload_capacity_kg: 2.73            # Maximum allowable operational payload (kg)
+physical_radius_m: 0.60              # Center-to-propeller-tip radius (meters)
+
+# -----------------------------------------------------------------------------
+# 4. Propulsion & Aerodynamics
+# -----------------------------------------------------------------------------
+rotor_count: 4                       # Number of propulsion rotors
+rotor_diameter_m: 0.533              # Propeller diameter in meters (e.g. 21 inches)
+
+# -----------------------------------------------------------------------------
+# 5. Energy & Battery Subsystem (Used for Pre-Flight Feasibility Check)
+# -----------------------------------------------------------------------------
+battery_capacity_wh: 526.4           # Total battery capacity in Watt-hours
+battery_voltage_v: 44.76             # Nominal pack voltage
+battery_type: "Li-ion 12S"           # Battery cell chemistry & configuration
+
+# -----------------------------------------------------------------------------
+# 6. Kinodynamic Operational Limits (Used by 4D Trajectory Planners)
+# -----------------------------------------------------------------------------
+max_speed_ms: 23.0                   # Max horizontal cruise speed (m/s)
+max_accel_ms2: 4.0                   # Max horizontal acceleration limit (m/s²)
+max_climb_ms: 6.0                    # Max vertical ascent rate (m/s)
+max_descent_ms: 5.0                  # Max controlled descent rate (m/s)
+max_wind_resistance_ms: 12.0         # Max wind tolerance (m/s)
+
+# -----------------------------------------------------------------------------
+# 7. Navigation & Communications Profile
+# -----------------------------------------------------------------------------
+# Sensor profile defines Total System Error (TSE) and required separation bubble:
+#   - UWB:     decimeter accuracy (2.5m safe bubble)
+#   - RTK_GPS: centimeter accuracy (6.0m safe bubble)
+#   - STD_GPS: standard GNSS multipath (25.0m safe bubble)
+sensor_profile: "RTK_GPS"
+c2_link_type: "DJI O3 Enterprise / 4G Cellular Backhaul"
+
+# -----------------------------------------------------------------------------
+# 8. Operational Status
+# -----------------------------------------------------------------------------
+status: "REGISTERED"
+registration_date: "2026-11-04T19:00:00Z"
