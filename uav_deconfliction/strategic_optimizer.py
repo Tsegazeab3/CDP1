@@ -46,11 +46,12 @@ SENSOR NAVIGATION PROFILES:
 - RTK-GPS (Centimeter GNSS): Centimeter accuracy (sigma=0.08m), safe bubble R_safe = 6.0m.
 - STD-GPS (Standard Satellite): Wide-area GPS (sigma=2.80m), safe bubble R_safe = 25.0m.
 
-HETEROGENEOUS FLEET CLASSES:
-----------------------------
-- SCOUT: High speed (16 m/s), high accel (6.0 m/s^2), compact radius (0.35m).
-- COURIER: Medium speed (12 m/s), medium accel (4.0 m/s^2), medium radius (0.60m).
-- HEAVY_LIFT: Low speed (8 m/s), low accel (2.5 m/s^2), large radius (1.10m).
+DRONES:
+-------
+Each drone is a registered model from pre-flight_registration/drone_specs_dataset.json
+(see drone_models.py, D18): its own speed, acceleration, climb/descent, radius,
+mass, rotors and battery. Class names (SCOUT, COURIER, HEAVY_LIFT, MICRO) resolve
+to the dataset's reference model of that class.
 """
 
 from __future__ import annotations
@@ -60,13 +61,14 @@ import functools
 import heapq
 import math
 import time
-from typing import Dict, List, Literal, Optional, Tuple, Union
+from typing import Callable, Dict, List, Literal, NamedTuple, Optional, Tuple, Union
 
 import jax
 import jax.numpy as jnp
 import numpy as np
 
 import airspace
+from drone_models import DRONE_CLASSES, drag_accel_coeff
 from d4orm.envs.holonomic import HolonomicEnvironment, limit_norm
 from d4orm.planners import core
 from d4orm.planners.cli import PLANNERS
@@ -81,60 +83,7 @@ HOVER_WEIGHT = 0.05
 
 
 # =============================================================================
-# SECTION 1: DRONE FLEET KINODYNAMIC SPECIFICATIONS
-# =============================================================================
-
-@dataclasses.dataclass(frozen=True)
-class DroneClass:
-    """Kinodynamic and physical properties for a specific UAV category.
-
-    Attributes:
-        name: Human-readable category label (SCOUT, COURIER, HEAVY_LIFT).
-        max_speed_ms: Maximum operational horizontal cruise speed in m/s.
-        max_accel_ms2: Maximum linear acceleration limit in m/s^2.
-        physical_radius_m: Physical radius of drone body including rotor blades (m).
-        color_hex: Hexadecimal color string for visual identification in 3D WebGL.
-        payload_capacity_kg: Maximum certified payload mass in kg.
-    """
-    name: str
-    max_speed_ms: float
-    max_accel_ms2: float
-    physical_radius_m: float
-    color_hex: str
-    payload_capacity_kg: float
-
-
-# Registry of supported drone classes
-DRONE_CLASSES: Dict[str, DroneClass] = {
-    "SCOUT": DroneClass(
-        name="SCOUT",
-        max_speed_ms=16.0,
-        max_accel_ms2=6.0,
-        physical_radius_m=0.35,
-        color_hex="#00e5ff",  # Cyan
-        payload_capacity_kg=0.5,
-    ),
-    "COURIER": DroneClass(
-        name="COURIER",
-        max_speed_ms=12.0,
-        max_accel_ms2=4.0,
-        physical_radius_m=0.60,
-        color_hex="#10b981",  # Emerald Green
-        payload_capacity_kg=2.5,
-    ),
-    "HEAVY_LIFT": DroneClass(
-        name="HEAVY_LIFT",
-        max_speed_ms=8.0,
-        max_accel_ms2=2.5,
-        physical_radius_m=1.10,
-        color_hex="#f97316",  # Orange
-        payload_capacity_kg=8.0,
-    ),
-}
-
-
-# =============================================================================
-# SECTION 2: SENSOR NAVIGATION PROFILES & AIRSPACE ENVELOPES
+# SECTION 1: SENSOR NAVIGATION PROFILES & AIRSPACE ENVELOPES
 # =============================================================================
 
 @dataclasses.dataclass(frozen=True)
@@ -205,7 +154,7 @@ SENSOR_PROFILES: Dict[str, SensorProfile] = {
 
 
 # =============================================================================
-# SECTION 3: 4D SPACETIME DATA STRUCTURES
+# SECTION 2: 4D SPACETIME DATA STRUCTURES
 # =============================================================================
 
 @dataclasses.dataclass(frozen=True)
@@ -267,6 +216,9 @@ class StrategicPlanResult:
     metrics: Optional[airspace.FleetMetrics] = None
     failed_agents: List[int] = dataclasses.field(default_factory=list)  # no safe plan found
     compile_time_s: Optional[float] = None  # JIT compile time, when measured separately
+    iterations: Optional[int] = None  # iterations used (JAX planners)
+    valid: Optional[bool] = None  # JAX planners: plan met the shared rules before stopping
+    stop_reason: Optional[str] = None  # "valid plan found", "iteration budget" or "time budget"
 
     def get_agent_waypoints(self, agent_idx: int) -> List[Waypoint4D]:
         """Extracts the sequential 4D waypoints for a specific UAV index."""
@@ -289,7 +241,7 @@ class StrategicPlanResult:
 
 
 # =============================================================================
-# SECTION 4: JAX AIRSPACE SIMULATION ENVIRONMENT
+# SECTION 3: JAX AIRSPACE SIMULATION ENVIRONMENT
 # =============================================================================
 
 class HeterogeneousUAVAirspace3D(HolonomicEnvironment):
@@ -317,6 +269,7 @@ class HeterogeneousUAVAirspace3D(HolonomicEnvironment):
         airspace_config: Optional[airspace.AirspaceConfig] = None,
         lock_altitude: bool = False,
         energy_model: Optional[dict] = None,
+        agent_drag_coeffs: Optional[np.ndarray] = None,
     ):
         """Initializes the multi-UAV holonomic airspace.
 
@@ -338,9 +291,11 @@ class HeterogeneousUAVAirspace3D(HolonomicEnvironment):
             lock_altitude: Old behaviour: freeze altitude when every start and
                 goal share it. Off by default so drones may change layer (D7).
             energy_model: D12 round 2. Dict with per-drone arrays
-                ``hover_power_w``, ``mass_kg``, ``frontal_area_m2`` and scalar
+                ``hover_power_w``, ``mass_kg``, ``drag_force_coeff`` and scalar
                 weights ``energy_weight``, ``hover_weight``. None keeps the
                 original D4ORM reward (ablation).
+            agent_drag_coeffs: Per-drone quadratic drag k (1/m), drag
+                deceleration = k |v| v (D19); default no drag.
         """
         self.num_agents = starts.shape[0]
         self._custom_starts = starts
@@ -351,7 +306,6 @@ class HeterogeneousUAVAirspace3D(HolonomicEnvironment):
         self.max_speed = max_speed
         self.max_acceleration = max_accel
         self.stop_distance = stop_distance if stop_distance is not None else max(5.0, separation_radius * 1.5)
-        self.stop_velocity = float("inf")
         self.x0 = self._custom_starts.flatten()
         self.xg = self._custom_goals.flatten()
         if obstacles is not None and len(obstacles) > 0:
@@ -374,6 +328,14 @@ class HeterogeneousUAVAirspace3D(HolonomicEnvironment):
             agent_max_accels if agent_max_accels is not None else np.full(n, max_accel),
             dtype=jnp.float32,
         )
+        self._drag = jnp.asarray(
+            agent_drag_coeffs if agent_drag_coeffs is not None else np.zeros(n), dtype=jnp.float32
+        )
+        self._goal_pos = jnp.asarray(goals, dtype=jnp.float32)[:, :3]
+        # The arrival autopilot keeps every approach on the braking curve, so a
+        # drone reaches its arrival zone no faster than it can stop inside it;
+        # it is frozen there only then (D19).
+        self.stop_velocity = jnp.sqrt(2.0 * self._amax * self.stop_distance)
         if separation is None:
             sphere = np.full((n, n), separation_radius + safe_margin)
             separation = airspace.SeparationMatrices(sphere, sphere)
@@ -387,11 +349,12 @@ class HeterogeneousUAVAirspace3D(HolonomicEnvironment):
         if energy_model is not None:
             self._energy = {
                 k: jnp.asarray(energy_model[k], dtype=jnp.float32)
-                for k in ("hover_power_w", "mass_kg", "frontal_area_m2")
+                for k in ("hover_power_w", "mass_kg", "drag_force_coeff")
             }
             self._energy_weight = float(energy_model["energy_weight"])
             self._hover_weight = float(energy_model["hover_weight"])
         self._start_pos = jnp.asarray(starts, dtype=jnp.float32)[:, :3]
+        self.swept_dt = 0.0  # set to the planning dt to check between samples
 
     @functools.partial(jax.jit, static_argnums=(0, 5))
     def get_reward(
@@ -430,7 +393,7 @@ class HeterogeneousUAVAirspace3D(HolonomicEnvironment):
         e = self._energy
         vel = states[:, 3:6]
         speed = jnp.linalg.norm(vel, axis=-1)
-        drag = 0.5 * airspace.RHO_AIR * airspace.DRAG_COEFF * e["frontal_area_m2"] * speed**3
+        drag = e["drag_force_coeff"] * speed**3
         climb = e["mass_kg"] * airspace.G * jnp.maximum(-vel[:, 2], 0.0)
         extra = (drag + climb) / airspace.POWER_EFFICIENCY / e["hover_power_w"]
         on_pad = jnp.linalg.norm(states[:, :3] - self._start_pos, axis=-1) < airspace.DEPARTURE_MOVE_M
@@ -446,18 +409,30 @@ class HeterogeneousUAVAirspace3D(HolonomicEnvironment):
         """
         positions = robot_states[..., :3]
         diff = positions[..., :, None, :] - positions[..., None, :, :]
-        dh2 = diff[..., 0] ** 2 + diff[..., 1] ** 2
-        dz2 = diff[..., 2] ** 2
         alt = -positions[..., 2]  # NED: altitude is -z
         i_upper = alt[..., :, None] >= alt[..., None, :]
         vertical = jnp.where(i_upper, self._sep_v, self._sep_v.T)
-        inside = dh2 / self._sep_h**2 + dz2 / vertical**2 <= 1.0
+        horizontal = jnp.broadcast_to(self._sep_h, vertical.shape)
+        scale = jnp.stack([horizontal, horizontal, vertical], axis=-1)
+        rel = diff / scale
+        if self.swept_dt > 0 and robot_states.shape[-1] >= 6:
+            # Swept check over the step that just ended: closest approach of
+            # the two drones during [t - dt, t], assuming constant velocity,
+            # so fast drones cannot pass through each other between samples
+            # (same rule as the metrics engine).
+            vel = robot_states[..., 3:6]
+            wrel = (vel[..., :, None, :] - vel[..., None, :, :]) / scale
+            ww = jnp.sum(wrel * wrel, axis=-1)
+            tau = -jnp.sum(rel * wrel, axis=-1) / jnp.maximum(ww, 1e-9)
+            tau = jnp.clip(tau, -self.swept_dt, 0.0)
+            rel = rel + wrel * tau[..., None]
+        inside = jnp.sum(rel * rel, axis=-1) <= 1.0
         return inside & ~jnp.eye(self.num_agents, dtype=bool)
 
     def integrate_states(self, states, controls, dt):
-        """Integrates each drone with its own class limits (D7)."""
-        return jax.vmap(self._rk4_agent, in_axes=(0, 0, None, 0, 0, 0))(
-            states, controls, dt, self._vmax, self._amax, self._climb
+        """Integrates each drone with its own limits, drag and arrival autopilot (D7, D19)."""
+        return jax.vmap(self._rk4_agent, in_axes=(0, 0, None, 0, 0, 0, 0, 0))(
+            states, controls, dt, self._vmax, self._amax, self._climb, self._drag, self._goal_pos
         )
 
     @staticmethod
@@ -474,22 +449,44 @@ class HeterogeneousUAVAirspace3D(HolonomicEnvironment):
         at_limit = (speed >= vmax * 0.999) & (along > 0.0)
         return jnp.where(at_limit, a - along * v_hat, a)
 
-    def _agent_dynamics_limited(self, x, u, amax, vmax, climb):
+    @staticmethod
+    def _arrival_autopilot(p, v, goal, thrust, drag_acc, amax, vmax, dt):
+        """Brakes onto the goal once the drone is on its braking curve (D19).
+
+        A drone at distance d can still stop in time while |v| <= sqrt(2 a_max d).
+        From that point the sampled control is replaced by the command that
+        flies the braking curve to the goal, as a real autopilot does when it
+        reaches a waypoint, so samplers never have to discover braking.
+        """
+        rel = goal - p
+        d = jnp.linalg.norm(rel)
+        brake_speed = jnp.sqrt(2.0 * amax * d)
+        v_des = jnp.minimum(brake_speed, vmax) * rel / jnp.maximum(d, 1e-6)
+        cmd = limit_norm((v_des - v) / dt + drag_acc, amax)
+        return jnp.where(jnp.linalg.norm(v) >= brake_speed, cmd, thrust)
+
+    def _agent_dynamics_limited(self, x, u, dt, amax, vmax, climb, drag, goal):
         if self.is_flight_level_cruise:
             a = self._saturate(x[3:5], limit_norm(u[:2], amax), vmax)
             return jnp.concatenate([x[3:5], jnp.zeros(1), a, jnp.zeros(1)])
         u = u.at[2].multiply(self.vertical_control_scale)
-        a = self._saturate(x[3:], limit_norm(u, amax), vmax)
+        v = x[3:]
+        # Thrust is limited to the registered acceleration; drag takes its share,
+        # so the acceleration left at each speed is computed, not assumed (D19).
+        drag_acc = drag * jnp.linalg.norm(v) * v
+        thrust = self._arrival_autopilot(x[:3], v, goal, limit_norm(u, amax), drag_acc, amax, vmax, dt)
+        a = self._saturate(v, thrust - drag_acc, vmax)
         vz = x[5]
         at_climb_limit = (jnp.abs(vz) >= climb * 0.999) & (a[2] * vz > 0.0)
         a = a.at[2].set(jnp.where(at_climb_limit, 0.0, a[2]))
         return jnp.concatenate([x[3:], a])
 
-    def _rk4_agent(self, x, u, dt, vmax, amax, climb):
-        k1 = self._agent_dynamics_limited(x, u, amax, vmax, climb)
-        k2 = self._agent_dynamics_limited(x + dt / 2 * k1, u, amax, vmax, climb)
-        k3 = self._agent_dynamics_limited(x + dt / 2 * k2, u, amax, vmax, climb)
-        k4 = self._agent_dynamics_limited(x + dt * k3, u, amax, vmax, climb)
+    def _rk4_agent(self, x, u, dt, vmax, amax, climb, drag, goal):
+        f = lambda s: self._agent_dynamics_limited(s, u, dt, amax, vmax, climb, drag, goal)
+        k1 = f(x)
+        k2 = f(x + dt / 2 * k1)
+        k3 = f(x + dt / 2 * k2)
+        k4 = f(x + dt * k3)
         nxt = x + dt / 6 * (k1 + 2 * k2 + 2 * k3 + k4)
         v = limit_norm(nxt[3:], vmax)
         v = v.at[2].set(jnp.clip(v[2], -climb, climb))
@@ -527,12 +524,37 @@ class HeterogeneousUAVAirspace3D(HolonomicEnvironment):
 
 
 # =============================================================================
-# SECTION 5: STRATEGIC TRAJECTORY OPTIMIZER
+# SECTION 4: STRATEGIC TRAJECTORY OPTIMIZER
 # =============================================================================
+
+# JAX planners iterate in warm-started rounds of this many iterations until valid.
+ROUND_ITERATIONS = 5
 
 # Extra distance planners keep on top of the shared separation rule, so small
 # discretisation errors don't show up as violations in the metrics.
 PLANNING_MARGIN_M = 0.5
+
+# FCFS on 4D operational intents (D8). PLACEHOLDER values to tune.
+FCFS_VOLUME_S = 2.0          # length of each intent volume
+FCFS_TIME_BUFFER_S = 1.0     # time padding on each volume
+FCFS_DELAY_STEP_S = 0.5      # ground-delay search step
+FCFS_LATERAL_OFFSETS_M = (20.0, -20.0, 40.0, -40.0, 60.0, -60.0)
+
+# Any-angle 3D SIPP lattice (D6). PLACEHOLDER values to tune.
+SIPP3D_GRID_M = 40.0          # horizontal lattice spacing
+SIPP3D_CONNECT_M = 120.0      # max straight-segment length to a lattice node
+SIPP3D_MARGIN_M = 60.0        # lattice extends this far beyond starts/goals
+SIPP3D_MAX_EXPANSIONS = 400   # per-drone search budget
+
+class EdgeLimits(NamedTuple):
+    """Rest-to-rest move along one edge (search planners)."""
+
+    distance: float
+    v_peak: float   # cruise speed, or the peak on edges too short to reach it
+    a_up: float     # planned acceleration: what drag leaves at v_peak
+    a_down: float   # planned braking
+    duration: float
+
 
 class StrategicTrajectoryOptimizer:
     """Unified Layer 1 Strategic Trajectory Deconfliction Engine.
@@ -548,7 +570,7 @@ class StrategicTrajectoryOptimizer:
         horizon_steps: int = 60,
         num_samples: int = 64,
         num_diffuse_steps: int = 20,
-        max_iterations: int = 5,
+        max_iterations: int = 50,
         separation_radius_m: Optional[float] = None,
         max_speed_ms: Optional[float] = None,
         max_accel_ms2: Optional[float] = None,
@@ -557,6 +579,8 @@ class StrategicTrajectoryOptimizer:
         energy_weight: Optional[float] = None,
         hover_weight: Optional[float] = None,
         warm_timing: bool = False,
+        until_valid: bool = True,
+        time_budget_s: Optional[float] = None,
     ):
         """Initializes the Strategic Trajectory Optimizer.
 
@@ -566,7 +590,8 @@ class StrategicTrajectoryOptimizer:
             horizon_steps: Total number of planning steps (T = horizon_steps * dt).
             num_samples: Number of parallel candidate rollouts for MPPI/CEM/D4ORM.
             num_diffuse_steps: Number of reverse diffusion denoising steps for D4ORM.
-            max_iterations: Maximum optimization iterations for CEM/D4ORM.
+            max_iterations: Maximum optimization iterations for the JAX planners
+                (they stop earlier as soon as the plan is valid).
             separation_radius_m: Optional explicit override for separation distance R_safe.
             max_speed_ms: Optional explicit override for maximum flight speed in m/s.
             max_accel_ms2: Optional explicit override for maximum acceleration in m/s^2.
@@ -576,9 +601,12 @@ class StrategicTrajectoryOptimizer:
             energy_weight, hover_weight: D12 round 2 reward terms for the JAX
                 planners; default ENERGY_WEIGHT / HOVER_WEIGHT. Set both to 0
                 for the original D4ORM reward.
-            warm_timing: For benchmarks: run each JAX planner twice and report
-                the second (compiled) run as compute_time and the difference
-                as compile_time_s. Doubles JAX run time.
+            warm_timing: For benchmarks: compile the JAX planner first and report
+                compile_time_s separately from compute_time.
+            until_valid: JAX planners keep iterating (in rounds, warm-started)
+                until the plan is valid by the shared rules, up to
+                max_iterations or time_budget_s (D17). False = one round only.
+            time_budget_s: Wall-clock limit for the JAX planners; None = no limit.
         """
         base_profile = SENSOR_PROFILES.get(sensor_profile_id, SENSOR_PROFILES["UWB"])
         if separation_radius_m is not None:
@@ -600,17 +628,23 @@ class StrategicTrajectoryOptimizer:
         self.energy_weight = ENERGY_WEIGHT if energy_weight is None else energy_weight
         self.hover_weight = HOVER_WEIGHT if hover_weight is None else hover_weight
         self.warm_timing = warm_timing
+        self.until_valid = until_valid
+        self.time_budget_s = time_budget_s
+        self.last_valid: Optional[bool] = None
+        self.last_iterations: Optional[int] = None
+        self.last_stop_reason: Optional[str] = None
         self.last_compile_time_s: Optional[float] = None
 
     def plan(
         self,
         starts: np.ndarray,
         goals: np.ndarray,
-        method: Literal["d4orm", "d4orm-d", "sipp", "mppi", "cem", "straight"] = "d4orm",
+        method: Literal["d4orm", "d4orm-d", "sipp", "sipp-3d", "fcfs", "corridor", "mppi", "cem", "straight"] = "d4orm",
         agent_classes: Optional[List[str]] = None,
         seed: int = 42,
         payloads_kg: Optional[List[float]] = None,
         battery_soc: Optional[List[float]] = None,
+        on_round: Optional[Callable[[int, np.ndarray, "airspace.FleetMetrics"], None]] = None,
     ) -> StrategicPlanResult:
         """Computes conflict-free 4D trajectories using the requested algorithm.
 
@@ -618,17 +652,19 @@ class StrategicTrajectoryOptimizer:
             starts: Initial agent states [x, y, z, vx, vy, vz] of shape (N, 6).
             goals: Destination agent states [x, y, z, vx, vy, vz] of shape (N, 6).
             method: Optimization algorithm name ("d4orm", "d4orm-d", "sipp", "mppi", "cem", "straight").
-            agent_classes: Optional list of drone class names for each agent.
+            agent_classes: Drone model id (or class name) per agent; see drone_models.py.
             seed: Random seed for stochastic planners (JAX PRNG / NumPy).
             payloads_kg: Payload per drone (from the flight request); default 0.
             battery_soc: Battery state of charge per drone in [0, 1]; default 1.
+            on_round: Called after every warm-started round of the JAX planners
+                with (iterations so far, trajectories, fleet metrics).
 
         Returns:
             StrategicPlanResult containing 4D trajectories, safety metrics, and execution time.
         """
         num_agents = starts.shape[0]
         if agent_classes is None:
-            class_keys = list(DRONE_CLASSES.keys())
+            class_keys = ["SCOUT", "COURIER", "HEAVY_LIFT"]
             agent_classes = [class_keys[i % len(class_keys)] for i in range(num_agents)]
 
         # Determine individual agent kinodynamic limits
@@ -641,7 +677,10 @@ class StrategicTrajectoryOptimizer:
 
         safe_radius = self.sensor_profile.safe_separation_radius_m
         radii = [DRONE_CLASSES[cls].physical_radius_m for cls in agent_classes]
-        agent_climbs = np.array([airspace.PHYSICAL_SPECS[cls].max_climb_ms for cls in agent_classes], dtype=float)
+        # Drag from each drone's own limits (also when the limits are overridden).
+        agent_drags = drag_accel_coeff(agent_speeds, agent_accels)
+        self._fleet_drag = agent_drags
+        agent_climbs = np.array([DRONE_CLASSES[cls].max_vertical_speed_ms for cls in agent_classes], dtype=float)
         self._fleet_classes = list(agent_classes)
         self._fleet_payloads = list(payloads_kg) if payloads_kg is not None else [0.0] * num_agents
 
@@ -655,6 +694,24 @@ class StrategicTrajectoryOptimizer:
         if method == "straight":
             t_start = time.perf_counter()
             trajectories = self._plan_straight_line(starts, goals, agent_speeds)
+            compute_time = time.perf_counter() - t_start
+
+        elif method == "fcfs":
+            t_start = time.perf_counter()
+            trajectories = self._plan_fcfs(
+                starts, goals, agent_speeds, agent_accels, agent_climbs,
+                list(agent_classes), self._fleet_payloads,
+            )
+            compute_time = time.perf_counter() - t_start
+
+        elif method == "sipp-3d":
+            t_start = time.perf_counter()
+            trajectories = self._plan_sipp_3d(starts, goals, agent_speeds, agent_accels, agent_climbs)
+            compute_time = time.perf_counter() - t_start
+
+        elif method == "corridor":
+            t_start = time.perf_counter()
+            trajectories = self._plan_corridor(starts, goals, agent_speeds, agent_climbs)
             compute_time = time.perf_counter() - t_start
 
         elif method == "sipp":
@@ -678,6 +735,8 @@ class StrategicTrajectoryOptimizer:
                 agent_speeds=agent_speeds,
                 agent_accels=agent_accels,
                 agent_climbs=agent_climbs,
+                agent_drags=agent_drags,
+                on_round=on_round,
             )
 
         metrics = self._compute_metrics(trajectories, safe_radius)
@@ -715,8 +774,16 @@ class StrategicTrajectoryOptimizer:
             mean_accel_norm=metrics["mean_accel_norm"],
             agent_classes=agent_classes,
             metrics=fleet,
-            failed_agents=list(getattr(self, "sipp_failed", [])) if method == "sipp" else [],
-            compile_time_s=self.last_compile_time_s if method not in ("sipp", "straight") else None,
+            failed_agents=(
+                list(getattr(self, "sipp_failed", [])) if method == "sipp"
+                else list(getattr(self, "fcfs_failed", [])) if method == "fcfs"
+                else list(getattr(self, "corridor_failed", [])) if method == "corridor"
+                else list(getattr(self, "sipp3d_failed", [])) if method == "sipp-3d" else []
+            ),
+            compile_time_s=self.last_compile_time_s if method in ("d4orm", "d4orm-d", "mppi", "cem") else None,
+            iterations=self.last_iterations if method in ("d4orm", "d4orm-d", "mppi", "cem") else None,
+            valid=self.last_valid if method in ("d4orm", "d4orm-d", "mppi", "cem") else None,
+            stop_reason=self.last_stop_reason if method in ("d4orm", "d4orm-d", "mppi", "cem") else None,
         )
 
     # -------------------------------------------------------------------------
@@ -731,9 +798,7 @@ class StrategicTrajectoryOptimizer:
         return {
             "hover_power_w": [airspace.hover_power_w(sp, p) for sp, p in zip(specs, payloads)],
             "mass_kg": [sp.empty_mass_kg + p for sp, p in zip(specs, payloads)],
-            "frontal_area_m2": [
-                airspace.FRONTAL_AREA_FACTOR * math.pi * DRONE_CLASSES[c].physical_radius_m**2 for c in classes
-            ],
+            "drag_force_coeff": [DRONE_CLASSES[c].drag_force_coeff for c in classes],
             "energy_weight": self.energy_weight,
             "hover_weight": self.hover_weight,
         }
@@ -750,6 +815,8 @@ class StrategicTrajectoryOptimizer:
         agent_speeds: Optional[np.ndarray] = None,
         agent_accels: Optional[np.ndarray] = None,
         agent_climbs: Optional[np.ndarray] = None,
+        agent_drags: Optional[np.ndarray] = None,
+        on_round: Optional[Callable] = None,
     ) -> Tuple[np.ndarray, float]:
         """Executes JAX-based trajectory optimization (D4ORM, MPPI, CEM)."""
         num_agents = starts.shape[0]
@@ -771,13 +838,14 @@ class StrategicTrajectoryOptimizer:
             airspace_config=self.airspace_config,
             lock_altitude=self.lock_altitude,
             energy_model=self._energy_model(),
+            agent_drag_coeffs=agent_drags,
         )
 
         planner_cfg = core.PlannerConfig(
             horizon=self.horizon_steps,
             num_samples=self.num_samples,
             num_steps=self.num_diffuse_steps,
-            max_iterations=self.max_iterations,
+            max_iterations=min(ROUND_ITERATIONS, self.max_iterations),
             direct_path_init=True,
         )
         rollout_cfg = core.RolloutConfig(dt=self.dt)
@@ -785,81 +853,140 @@ class StrategicTrajectoryOptimizer:
 
         planner_cls = PLANNERS[method]
         planner = planner_cls(rollout, planner_cfg)
+        env.swept_dt = self.dt
 
         rng = jax.random.PRNGKey(seed)
         init_state = env.reset(rng)
 
-        # Precise execution timer around JAX plan and GPU/CPU sync
-        t_exec_start = time.perf_counter()
-        res = planner.plan(rng, init_state, env.xg)
-        jax.block_until_ready(res.states)
-        compute_time = time.perf_counter() - t_exec_start
         self.last_compile_time_s = None
         if self.warm_timing:
-            # The first call includes JIT compilation. A real server compiles
-            # once at start-up, so time a second, already-compiled call.
-            t_warm = time.perf_counter()
-            res = planner.plan(rng, init_state, env.xg)
-            jax.block_until_ready(res.states)
-            warm = time.perf_counter() - t_warm
-            self.last_compile_time_s = max(0.0, compute_time - warm)
-            compute_time = warm
+            # Compile every planning phase first (a real server does this once
+            # at start-up), so compute_time measures planning only.
+            t_c = time.perf_counter()
+            planner.warm_up(jax.random.PRNGKey(seed + 10_000), init_state, env.xg)
+            self.last_compile_time_s = time.perf_counter() - t_c
 
-        raw_states = np.array(res.states).reshape(self.horizon_steps, num_agents, 6)
+        # Run in rounds of ROUND_ITERATIONS until the plan is valid by the
+        # shared rules (no separation violation, every drone at its goal), or
+        # the iteration / time budget runs out. Each round continues from the
+        # previous plan (warm start), so no work is thrown away.
+        t_exec_start = time.perf_counter()
+        controls, key = None, rng
+        iterations = 0
+        self.last_valid = False
+        self.last_stop_reason = "iteration budget"
+        while True:
+            res = planner.plan(key, init_state, env.xg, initial_controls=controls)
+            jax.block_until_ready(res.states)
+            iterations += max(1, res.iterations)
+            controls, key = res.controls, res.random_key
+            trajectories = self._jax_states_to_trajectories(res.states, starts, num_agents)
+            round_metrics = self._round_metrics(trajectories, goals, agent_speeds, agent_accels, safe_radius)
+            if on_round is not None:
+                on_round(iterations, trajectories, round_metrics)
+            if self._metrics_valid(round_metrics):
+                self.last_valid, self.last_stop_reason = True, "valid plan found"
+                break
+            if not self.until_valid or iterations >= self.max_iterations:
+                break
+            if self.time_budget_s is not None and time.perf_counter() - t_exec_start >= self.time_budget_s:
+                self.last_stop_reason = "time budget"
+                break
+        compute_time = time.perf_counter() - t_exec_start
+        self.last_iterations = iterations
+        return trajectories, compute_time
+
+    def _round_metrics(self, trajectories, goals, agent_speeds, agent_accels, safe_radius):
+        """Fleet metrics of an intermediate plan, by the shared rules."""
+        classes = self._fleet_classes
+        radii = [DRONE_CLASSES[c].physical_radius_m for c in classes]
+        return airspace.compute_fleet_metrics(
+            trajectories, self.dt, classes, agent_speeds, radii, safe_radius,
+            goals=goals, payloads_kg=self._fleet_payloads,
+            arrival_tolerance_m=max(5.0, safe_radius * 1.5), max_accels=agent_accels,
+            airspace=self.airspace_config,
+        )
+
+    @staticmethod
+    def _metrics_valid(m) -> bool:
+        """True if the plan has no separation violation and every drone reaches its goal."""
+        return m.separation_violations == 0 and all(d.reached_goal for d in m.drones)
+
+    def _plan_is_valid(self, trajectories, goals, agent_speeds, agent_accels, safe_radius) -> bool:
+        return self._metrics_valid(self._round_metrics(trajectories, goals, agent_speeds, agent_accels, safe_radius))
+
+    def _jax_states_to_trajectories(self, states, starts, num_agents) -> np.ndarray:
+        """Planner states (after each step) -> (T, N, 6) trajectory starting at t = 0."""
+        raw_states = np.array(states).reshape(self.horizon_steps, num_agents, 6)
         # The rollout returns the state *after* each control step (t = dt..H*dt).
         # Everything downstream reads row k as time k*dt, so prepend the
         # initial state and keep the horizon length.
         initial = np.asarray(starts, dtype=float).reshape(1, num_agents, 6)
         trajectories = np.concatenate([initial, raw_states], axis=0)[: self.horizon_steps]
-        return trajectories, compute_time
+        # Once a drone reaches its goal the rollout freezes its state, including
+        # the last velocity. A frozen position with a non-zero velocity makes the
+        # flight deck's tracker push the drone past its goal, so zero it.
+        still = np.zeros(trajectories.shape[:2], dtype=bool)
+        still[1:] = np.linalg.norm(np.diff(trajectories[:, :, :3], axis=0), axis=-1) < 1e-6
+        trajectories[still, 3:] = 0.0
+        return trajectories
 
     # -------------------------------------------------------------------------
     # Solver 2: Safe Interval Path Planning (SIPP)
     # -------------------------------------------------------------------------
     @staticmethod
-    def _edge_profile(distance: float, v_max: float, a_max: float) -> float:
-        """Duration of a rest-to-rest move with speed and acceleration limits."""
+    def _edge_profile(distance: float, v_cap: float, a_max: float, drag_k: float) -> "EdgeLimits":
+        """Fastest rest-to-rest move with drag (D19).
+
+        Accelerating, a drone only has what drag leaves at its peak speed,
+        a_max - drag_k * v^2 (drag grows with speed); braking, it plans with
+        a_max (drag only helps). Each candidate peak speed up to v_cap gives a
+        duration; the fastest one is chosen. With no drag this is the plain
+        trapezoid at v_cap.
+        """
         if distance <= 1e-9:
-            return 0.0
-        if distance >= v_max**2 / a_max:
-            return distance / v_max + v_max / a_max
-        return 2.0 * math.sqrt(distance / a_max)
+            return EdgeLimits(0.0, 0.0, a_max, a_max, 0.0)
+        v = np.linspace(v_cap / 40.0, v_cap, 40)
+        a_up = a_max - drag_k * v**2
+        v, a_up = v[a_up > 1e-6], a_up[a_up > 1e-6]
+        ramp = v**2 / (2 * a_up) + v**2 / (2 * a_max)
+        # Too short to reach v: peak where the two ramps meet.
+        v = np.where(ramp > distance, np.sqrt(2 * distance * a_up * a_max / (a_up + a_max)), v)
+        ramp = np.minimum(ramp, distance)
+        duration = v / a_up + v / a_max + (distance - ramp) / v
+        k = int(np.argmin(duration))
+        return EdgeLimits(distance, float(v[k]), float(a_up[k]), a_max, float(duration[k]))
 
     @staticmethod
-    def _edge_progress(tau: np.ndarray, distance: float, v_max: float, a_max: float):
+    def _edge_progress(tau: np.ndarray, e: "EdgeLimits"):
         """Distance travelled and speed at times tau of a rest-to-rest move."""
-        if distance >= v_max**2 / a_max:
-            t_acc, v_peak = v_max / a_max, v_max
-        else:
-            t_acc = math.sqrt(distance / a_max)
-            v_peak = a_max * t_acc
-        total = 2 * t_acc + (distance - a_max * t_acc**2) / max(v_peak, 1e-9)
-        tau = np.clip(tau, 0.0, total)
-        s_acc = 0.5 * a_max * t_acc**2
-        accel = tau < t_acc
-        decel = tau > total - t_acc
-        s = np.where(accel, 0.5 * a_max * tau**2, s_acc + v_peak * (tau - t_acc))
-        rem = np.maximum(total - tau, 0.0)
-        s = np.where(decel, distance - 0.5 * a_max * rem**2, s)
-        v = np.where(accel, a_max * tau, np.where(decel, a_max * rem, v_peak))
-        return np.clip(s, 0.0, distance), v
+        v_peak, a_up, a_down, d = e.v_peak, e.a_up, e.a_down, e.distance
+        t_up, t_down = v_peak / a_up, v_peak / a_down
+        s_up = v_peak**2 / (2 * a_up)
+        tau = np.clip(tau, 0.0, e.duration)
+        accel = tau < t_up
+        decel = tau > e.duration - t_down
+        s = np.where(accel, 0.5 * a_up * tau**2, s_up + v_peak * (tau - t_up))
+        rem = np.maximum(e.duration - tau, 0.0)
+        s = np.where(decel, d - 0.5 * a_down * rem**2, s)
+        v = np.where(accel, a_up * tau, np.where(decel, a_down * rem, v_peak))
+        return np.clip(s, 0.0, d), v
 
-    def _edge_limits(self, pu, pv, v_max, a_max, climb_max):
-        """Speed along an edge so that the vertical component respects climb_max."""
+    def _edge_limits(self, pu, pv, v_max, a_max, climb_max, drag_k) -> "EdgeLimits":
+        """Profile of one edge; its speed keeps the vertical component within climb_max."""
         d = float(np.linalg.norm(pv - pu))
         vertical_frac = abs(float(pv[2] - pu[2])) / max(d, 1e-9)
-        v_edge = v_max if vertical_frac < 1e-6 else min(v_max, climb_max / vertical_frac)
-        return d, v_edge, a_max, self._edge_profile(d, v_edge, a_max)
+        v_cap = v_max if vertical_frac < 1e-6 else min(v_max, climb_max / vertical_frac)
+        return self._edge_profile(d, v_cap, a_max, drag_k)
 
-    def _hold_and_move(self, pu, pv, dep_t, limits, times):
+    def _hold_and_move(self, pu, pv, dep_t, limits: "EdgeLimits", times):
         """Positions/velocities at `times`: hold at pu, move to pv from dep_t, then hold."""
-        d, v_edge, a_max, dur = limits
         pos = np.repeat(pu[None, :], len(times), axis=0).astype(float)
         vel = np.zeros_like(pos)
-        if d <= 1e-9:
+        if limits.distance <= 1e-9:
             return pos, vel
-        direction = (pv - pu) / d
-        s, v = self._edge_progress(times - dep_t, d, v_edge, a_max)
+        direction = (pv - pu) / limits.distance
+        s, v = self._edge_progress(times - dep_t, limits)
         moving = times > dep_t
         pos[moving] = pu + direction * s[moving, None]
         vel[moving] = direction * v[moving, None]
@@ -962,6 +1089,7 @@ class StrategicTrajectoryOptimizer:
         for i in range(n):
             p0, pg = starts[i, :3].astype(float), goals[i, :3].astype(float)
             v_max, a_max, climb = float(speeds[i]), float(accels[i]), float(climbs[i])
+            drag = float(self._fleet_drag[i])
             committed[:, i, :3] = p0
             diff = pg - p0
             dist = float(np.linalg.norm(diff))
@@ -990,7 +1118,7 @@ class StrategicTrajectoryOptimizer:
 
             def limits_of(u, v):
                 if (u, v) not in limits_cache:
-                    limits_cache[(u, v)] = self._edge_limits(nodes[u], nodes[v], v_max, a_max, climb)
+                    limits_cache[(u, v)] = self._edge_limits(nodes[u], nodes[v], v_max, a_max, climb, drag)
                 return limits_cache[(u, v)]
 
             intervals = [self._node_safe_intervals(p, i, committed, airborne, safe_radius_m) for p in nodes]
@@ -998,7 +1126,7 @@ class StrategicTrajectoryOptimizer:
 
             def edge_ok(u, v, g_u, dep):
                 limits = limits_of(u, v)
-                arr = dep + limits[3]
+                arr = dep + limits.duration
                 pos, _ = self._hold_and_move(nodes[u], nodes[v], dep, limits, times)
                 window = (times >= (dep if u == 0 else g_u)) & (times <= arr + self.dt)
                 return self._track_safe(pos, i, window, committed, airborne, safe_radius_m)
@@ -1017,7 +1145,7 @@ class StrategicTrajectoryOptimizer:
                     continue
                 end_u = intervals[u][iu][1]
                 for v in adj[u]:
-                    dur = limits_of(u, v)[3]
+                    dur = limits_of(u, v).duration
                     for iv, (sv, ev) in enumerate(intervals[v]):
                         dep_lo = max(g_u, sv - dur)
                         dep_hi = min(end_u, ev - dur, horizon_t - dur)
@@ -1051,24 +1179,392 @@ class StrategicTrajectoryOptimizer:
             # departing later by the total mid-air wait, if that stays safe.
             hover = 0.0
             for k in range(1, len(chain)):
-                prev_arr = chain[k - 1][2] + limits_of(chain[k - 1][0], chain[k - 1][1])[3]
+                prev_arr = chain[k - 1][2] + limits_of(chain[k - 1][0], chain[k - 1][1]).duration
                 hover += chain[k][2] - prev_arr
             if hover > 1e-6:
                 t = chain[0][2] + hover
                 shifted = []
                 for u, v, _ in chain:
                     shifted.append((u, v, t))
-                    t += limits_of(u, v)[3]
+                    t += limits_of(u, v).duration
                 track = self._chain_track(shifted, nodes, limits_of, times)
                 window = times >= shifted[0][2]
                 if t <= horizon_t and self._track_safe(track[:, :3], i, window, committed, airborne, safe_radius_m):
                     chain = shifted
 
             committed[:, i, :] = self._chain_track(chain, nodes, limits_of, times)
-            arrive = chain[-1][2] + limits_of(chain[-1][0], chain[-1][1])[3]
+            arrive = chain[-1][2] + limits_of(chain[-1][0], chain[-1][1]).duration
             airborne[:, i] = (times >= chain[0][2]) & (times <= arrive + self.dt)
 
         return committed
+
+    # -------------------------------------------------------------------------
+    # Solver 2d: Any-angle 3D SIPP on a waypoint lattice (D6)
+    # -------------------------------------------------------------------------
+    def _plan_sipp_3d(
+        self,
+        starts: np.ndarray,
+        goals: np.ndarray,
+        agent_speeds: np.ndarray,
+        agent_accels: np.ndarray,
+        agent_climbs: np.ndarray,
+    ) -> np.ndarray:
+        """Prioritised any-angle SIPP in free 3D airspace (after Yakovlev & Andreychuk 2017).
+
+        Waypoints form a lattice (SIPP3D_GRID_M apart horizontally, one level
+        per altitude band centre) over the area spanned by all starts and
+        goals. From any node a drone may fly a straight segment, at any angle,
+        to every lattice node within SIPP3D_CONNECT_M or directly to its goal,
+        so routes are not tied to roads or a fixed detour set. Edges are
+        rest-to-rest moves respecting speed, acceleration and climb limits;
+        A* over (node, safe interval) minimises arrival time; mid-air waits
+        are moved to the ground when safe; drones with no safe plan stay on
+        their pad (`self.sipp3d_failed`).
+        """
+        n = starts.shape[0]
+        steps = self.horizon_steps
+        times = np.arange(steps) * self.dt
+        horizon_t = (steps - 1) * self.dt
+        committed = np.zeros((steps, n, 6))
+        airborne = np.zeros((steps, n), dtype=bool)
+        self.sipp3d_failed: List[int] = []
+
+        bands = airspace.make_bands(self.airspace_config, self._sep)
+        levels = [-(lo + hi) / 2.0 for lo, hi in bands]  # NED z of band centres
+        pts = np.concatenate([starts[:, :2], goals[:, :2]])
+        lo_xy = pts.min(axis=0) - SIPP3D_MARGIN_M
+        hi_xy = pts.max(axis=0) + SIPP3D_MARGIN_M
+        xs = np.arange(lo_xy[0], hi_xy[0] + 1e-6, SIPP3D_GRID_M)
+        ys = np.arange(lo_xy[1], hi_xy[1] + 1e-6, SIPP3D_GRID_M)
+        lattice = np.array([[x, y, z] for x in xs for y in ys for z in levels])
+
+        for i in range(n):
+            p0, pg = starts[i, :3].astype(float), goals[i, :3].astype(float)
+            v_max, a_max, climb = float(agent_speeds[i]), float(agent_accels[i]), float(agent_climbs[i])
+            drag = float(self._fleet_drag[i])
+            committed[:, i, :3] = p0
+            dist = float(np.linalg.norm(pg - p0))
+            if dist < 1e-6:
+                continue
+            nodes = [p0, pg] + list(lattice)
+            node_arr = np.array(nodes)
+            goal_idx = 1
+            limits_cache: Dict[Tuple[int, int], tuple] = {}
+            interval_cache: Dict[int, list] = {0: [(0.0, math.inf)]}  # start = pad (ground)
+
+            def limits_of(u, v):
+                if (u, v) not in limits_cache:
+                    limits_cache[(u, v)] = self._edge_limits(nodes[u], nodes[v], v_max, a_max, climb, drag)
+                return limits_cache[(u, v)]
+
+            def intervals_of(u):
+                if u not in interval_cache:
+                    interval_cache[u] = self._node_safe_intervals(nodes[u], i, committed, airborne, 0.0)
+                return interval_cache[u]
+
+            def neighbours(u):
+                d = np.linalg.norm(node_arr[2:] - node_arr[u], axis=1)
+                near = np.nonzero((d > 1e-6) & (d <= SIPP3D_CONNECT_M))[0] + 2
+                return [goal_idx] + [int(k) for k in near if k != u]
+
+            def edge_ok(u, v, g_u, dep):
+                limits = limits_of(u, v)
+                arr = dep + limits.duration
+                pos, _ = self._hold_and_move(nodes[u], nodes[v], dep, limits, times)
+                window = (times >= (dep if u == 0 else g_u)) & (times <= arr + self.dt)
+                return self._track_safe(pos, i, window, committed, airborne, 0.0)
+
+            h = lambda k: float(np.linalg.norm(pg - nodes[k])) / v_max  # admissible: straight line at v_max
+            open_set = [(h(0), 0.0, (0, 0))]
+            best_g = {(0, 0): 0.0}
+            parent: Dict[Tuple[int, int], Tuple[Tuple[int, int], float]] = {}
+            reached, expansions = None, 0
+            while open_set and expansions < SIPP3D_MAX_EXPANSIONS:
+                _, g_u, state = heapq.heappop(open_set)
+                u, iu = state
+                if u == goal_idx:
+                    reached = state
+                    break
+                if g_u > best_g.get(state, math.inf):
+                    continue
+                expansions += 1
+                end_u = intervals_of(u)[iu][1]
+                for v in neighbours(u):
+                    dur = limits_of(u, v).duration
+                    for iv, (sv, ev) in enumerate(intervals_of(v)):
+                        dep_lo = max(g_u, sv - dur)
+                        dep_hi = min(end_u, ev - dur, horizon_t - dur)
+                        if dep_lo > dep_hi:
+                            continue
+                        arr_lo = dep_lo + dur
+                        if arr_lo + h(v) >= best_g.get((goal_idx, 0), math.inf) or arr_lo >= best_g.get((v, iv), math.inf):
+                            continue
+                        dep = dep_lo
+                        while dep <= dep_hi + 1e-9:
+                            if edge_ok(u, v, g_u, dep):
+                                arr = dep + dur
+                                if arr < best_g.get((v, iv), math.inf):
+                                    best_g[(v, iv)] = arr
+                                    parent[(v, iv)] = (state, dep)
+                                    heapq.heappush(open_set, (arr + h(v), arr, (v, iv)))
+                                break
+                            dep += self.dt
+
+            if reached is None:
+                self.sipp3d_failed.append(i)
+                continue
+            chain, state = [], reached
+            while state in parent:
+                prev, dep = parent[state]
+                chain.append((prev[0], state[0], dep))
+                state = prev
+            chain.reverse()
+
+            hover = sum(
+                chain[k][2] - (chain[k - 1][2] + limits_of(chain[k - 1][0], chain[k - 1][1]).duration)
+                for k in range(1, len(chain))
+            )
+            if hover > 1e-6:  # prefer ground waiting (D12)
+                t = chain[0][2] + hover
+                shifted = []
+                for u, v, _ in chain:
+                    shifted.append((u, v, t))
+                    t += limits_of(u, v).duration
+                track = self._chain_track(shifted, nodes, limits_of, times)
+                if t <= horizon_t and self._track_safe(track[:, :3], i, times >= shifted[0][2], committed, airborne, 0.0):
+                    chain = shifted
+
+            committed[:, i, :] = self._chain_track(chain, nodes, limits_of, times)
+            arrive = chain[-1][2] + limits_of(chain[-1][0], chain[-1][1]).duration
+            airborne[:, i] = (times >= chain[0][2]) & (times <= arrive + self.dt)
+
+        return committed
+
+    # -------------------------------------------------------------------------
+    # Solver 2b: First-Come-First-Served on 4D operational intents (D8)
+    # -------------------------------------------------------------------------
+    def _own_zones(self, classes, payloads) -> np.ndarray:
+        """Per-drone half-sizes (horizontal, up, down) of the separation zone.
+
+        Chosen so that two zones touch exactly at the pairwise ellipsoid's
+        semi-axes (D1): h_i + h_j = H_ij and down_i + up_j = V_ij (i above j).
+        """
+        sep = self._sep
+        zones = []
+        for i, (c, p) in enumerate(zip(classes, payloads)):
+            wake = airspace.downwash_length(airspace.PHYSICAL_SPECS[c], p)
+            up = (sep.vertical_upper[i, i] - wake) / 2.0
+            zones.append((sep.horizontal[i, i] / 2.0, up, up + wake))
+        return np.array(zones)
+
+    def _intent_volumes(self, track, depart, arrive, zone, times) -> np.ndarray:
+        """Operational intent as 4D boxes: [t0, t1, x0, x1, y0, y1, alt0, alt1] (ASTM F3548-21 style).
+
+        The airborne part of the track is cut into FCFS_VOLUME_S-long pieces;
+        each piece's bounding box is padded by the drone's own separation zone
+        and its time window by FCFS_TIME_BUFFER_S.
+        """
+        h, up, down = zone
+        idx = np.nonzero((times >= depart - 1e-9) & (times <= arrive + 1e-9))[0]
+        if idx.size == 0:
+            return np.zeros((0, 8))
+        per = max(1, int(round(FCFS_VOLUME_S / self.dt)))
+        boxes = []
+        for k in range(0, idx.size, per):
+            seg = idx[k : min(idx.size, k + per + 1)]
+            p = track[seg]
+            alt = -p[:, 2]
+            boxes.append([
+                times[seg[0]] - FCFS_TIME_BUFFER_S, times[seg[-1]] + FCFS_TIME_BUFFER_S,
+                p[:, 0].min() - h, p[:, 0].max() + h,
+                p[:, 1].min() - h, p[:, 1].max() + h,
+                alt.min() - down, alt.max() + up,
+            ])
+        return np.array(boxes)
+
+    @staticmethod
+    def _volumes_intersect(a: np.ndarray, b: np.ndarray) -> bool:
+        """True if any box in a overlaps any box in b in time and all three axes."""
+        if a.size == 0 or b.size == 0:
+            return False
+        lo_a, hi_a = a[:, None, 0::2], a[:, None, 1::2]
+        lo_b, hi_b = b[None, :, 0::2], b[None, :, 1::2]
+        return bool(np.any(np.all((lo_a < hi_b) & (lo_b < hi_a), axis=-1)))
+
+    def _plan_fcfs(
+        self,
+        starts: np.ndarray,
+        goals: np.ndarray,
+        agent_speeds: np.ndarray,
+        agent_accels: np.ndarray,
+        agent_climbs: np.ndarray,
+        classes: List[str],
+        payloads: List[float],
+    ) -> np.ndarray:
+        """First-come-first-served strategic deconfliction on 4D operational intents.
+
+        Requests are approved in arrival order (drone index). An approved plan
+        is never changed. Each new request tries, in order, the direct route,
+        sideways reroutes and a layer change through the midpoint, each with an
+        increasing ground delay, and is approved with the earliest arrival whose
+        intent volumes overlap no approved volume. Waiting happens only on the
+        ground. If nothing fits in the horizon the drone stays on its pad and is
+        listed in `self.fcfs_failed`.
+        """
+        n = starts.shape[0]
+        steps = self.horizon_steps
+        times = np.arange(steps) * self.dt
+        horizon_t = (steps - 1) * self.dt
+        trajectories = np.zeros((steps, n, 6))
+        zones = self._own_zones(classes, payloads)
+        approved: List[np.ndarray] = []
+        self.fcfs_failed: List[int] = []
+        cfg = self.airspace_config
+        v_step = float(np.max(self._sep.vertical_upper))
+        delay_step = max(self.dt, FCFS_DELAY_STEP_S)
+
+        for i in range(n):
+            p0, pg = starts[i, :3].astype(float), goals[i, :3].astype(float)
+            trajectories[:, i, :3] = p0
+            diff = pg - p0
+            dist = float(np.linalg.norm(diff))
+            if dist < 1e-6:
+                continue
+            unit = diff / dist
+            perp = np.array([-unit[1], unit[0], 0.0])
+            perp = perp / np.linalg.norm(perp) if np.linalg.norm(perp) > 1e-6 else np.array([0.0, 1.0, 0.0])
+            mid = 0.5 * (p0 + pg)
+            mid_alt = -mid[2]
+            routes = [[p0, pg]]
+            routes += [[p0, mid + off * perp, pg] for off in FCFS_LATERAL_OFFSETS_M]
+            routes += [
+                [p0, mid + np.array([0.0, 0.0, -dz]), pg]
+                for dz in (v_step, -v_step)
+                if cfg.floor_m <= mid_alt + dz <= cfg.ceiling_m
+            ]
+            all_approved = np.concatenate(approved) if approved else np.zeros((0, 8))
+
+            best = None  # (arrival, track, depart)
+            for route in routes:
+                legs = [self._edge_limits(route[k], route[k + 1], float(agent_speeds[i]),
+                                          float(agent_accels[i]), float(agent_climbs[i]),
+                                          float(self._fleet_drag[i]))
+                        for k in range(len(route) - 1)]
+                duration = sum(l.duration for l in legs)
+                dep = 0.0
+                while dep + duration <= horizon_t + 1e-9:
+                    if best is not None and dep + duration >= best[0]:
+                        break
+                    chain, t = [], dep
+                    for k in range(len(route) - 1):
+                        chain.append((k, k + 1, t))
+                        t += legs[k].duration
+                    track = self._chain_track(chain, route, lambda u, v: legs[u], times)
+                    volumes = self._intent_volumes(track[:, :3], dep, dep + duration, zones[i], times)
+                    if not self._volumes_intersect(volumes, all_approved):
+                        best = (dep + duration, track, dep, volumes)
+                        break
+                    dep += delay_step
+
+            if best is None:
+                self.fcfs_failed.append(i)
+                continue
+            trajectories[:, i, :] = best[1]
+            approved.append(best[3])
+
+        return trajectories
+
+    # -------------------------------------------------------------------------
+    # Solver 2c: Corridor SIPP adapter (structured-airspace concept, D5)
+    # -------------------------------------------------------------------------
+    def _plan_corridor(
+        self,
+        starts: np.ndarray,
+        goals: np.ndarray,
+        agent_speeds: np.ndarray,
+        agent_climbs: np.ndarray,
+    ) -> np.ndarray:
+        """Runs the corridor SIPP planner (strategic_planner.py) unchanged and
+        converts its mission plans into trajectories for the shared metrics.
+
+        The corridor network (perimeter stations, hub gates, one-way corridors,
+        layers 90/105/120 m) is built from the scenario. Separation is the
+        planner's own rule: time-buffered reservations of corridor segments
+        and climb/descent columns. Speed is constant on each leg, as in the
+        planner. The final descent/climb to the destination altitude is not
+        part of the corridor plan and is not reserved.
+
+        Supported geometry: the antipodal-swap circle used by the flight deck
+        (even number of drones, starts evenly spaced on one circle).
+        """
+        from strategic_planner import (  # local import: optional module
+            CorridorGraph, FlightAuthorisationRequest, ReservationTable, SIPPPlanner,
+        )
+
+        n = starts.shape[0]
+        radius = float(np.mean(np.linalg.norm(starts[:, :2], axis=1)))
+        expected = np.array([[radius * math.cos(2 * math.pi * i / n), radius * math.sin(2 * math.pi * i / n)] for i in range(n)])
+        if n % 2 or not np.allclose(starts[:, :2], expected, atol=1.0) or not np.allclose(goals[:, :2], -expected, atol=1.0):
+            raise ValueError("corridor planner supports only the antipodal circle scenario with an even number of drones")
+
+        graph, _ = CorridorGraph.build_circular_scenario(
+            num_drones=n, perim_radius=radius, hub_radius=radius * 110.0 / 260.0, wind_vector=(0.0, 0.0, 0.0)
+        )
+        table = ReservationTable(conflict_map=graph.build_conflict_map())
+        planner = SIPPPlanner(graph, table, wind_vector=(0.0, 0.0, 0.0))
+
+        steps = self.horizon_steps
+        times = np.arange(steps) * self.dt
+        trajectories = np.zeros((steps, n, 6))
+        self.corridor_failed: List[int] = []
+
+        for i in range(n):
+            p0, pg = starts[i, :3].astype(float), goals[i, :3].astype(float)
+            trajectories[:, i, :3] = p0
+            req = FlightAuthorisationRequest(
+                drone_id=f"UAV-{i + 1:02d}",
+                origin_node=f"PERIM_{i}",
+                destination_node=f"PERIM_{(i + n // 2) % n}",
+                desired_departure_time=0.0,
+                cruise_speed=float(agent_speeds[i]),
+                climb_rate=float(agent_climbs[i]),
+                descent_rate=float(agent_climbs[i]),
+                route_edges=[f"E_{i}_A", f"E_{i}_B", f"E_{i}_C"],
+            )
+            plan = planner.plan_preflight_mission(req)
+            if plan is None:
+                self.corridor_failed.append(i)
+                continue
+            planner.commit(plan)
+
+            # Piecewise-linear 4D path: (time, position) knots from the legs.
+            knots = [(0.0, p0.copy())]
+            pos = p0.copy()
+            for leg in plan.legs:
+                fx, fy, _ = leg.from_pos
+                tx, ty, _ = leg.to_pos
+                if leg.is_vertical_transition and leg.vertical_transition_duration > 0:
+                    knots.append((leg.vertical_transition_start, np.array([fx, fy, pos[2]])))
+                    knots.append((leg.vertical_transition_end, np.array([fx, fy, -leg.alt_m])))
+                knots.append((leg.depart_time, np.array([fx, fy, -leg.alt_m])))
+                knots.append((leg.arrive_time, np.array([tx, ty, -leg.alt_m])))
+                pos = knots[-1][1]
+            # Unreserved final altitude change to the destination pad.
+            if abs(pos[2] - pg[2]) > 1e-6:
+                t_end = knots[-1][0]
+                knots.append((t_end + abs(pos[2] - pg[2]) / max(float(agent_climbs[i]), 0.1), np.array([pg[0], pg[1], pg[2]])))
+
+            kt = np.array([k[0] for k in knots])
+            kp = np.array([k[1] for k in knots])
+            order = np.argsort(kt, kind="stable")
+            kt, kp = kt[order], kp[order]
+            for axis in range(3):
+                trajectories[:, i, axis] = np.interp(times, kt, kp[:, axis])
+            vel = np.gradient(trajectories[:, i, :3], self.dt, axis=0)
+            vel[np.linalg.norm(vel, axis=1) < 1e-3] = 0.0
+            trajectories[:, i, 3:] = vel
+
+        return trajectories
 
     # -------------------------------------------------------------------------
     # Solver 3: Straight-Line Reference (uncoordinated, not an ASTM method)

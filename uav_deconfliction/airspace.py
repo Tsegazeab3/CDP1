@@ -6,7 +6,7 @@ One place for the rules all algorithms must share, so comparisons are fair
 - D1  Thrust-based ellipsoidal separation, larger below a drone (downwash).
 - D2-D4  Altitude bands between a floor and the legal ceiling, with
   layer-transition events.
-- D7  Per-class physical and kinodynamic limits.
+- D7  Per-drone physical and kinodynamic limits (registered models, D18).
 - D12  One metrics engine: ground delay, hover, extra flight time, energy,
   battery check and separation violations.
 
@@ -21,9 +21,11 @@ from __future__ import annotations
 
 import dataclasses
 import math
-from typing import Dict, List, Optional, Sequence, Tuple
+from typing import List, Optional, Sequence, Tuple
 
 import numpy as np
+
+from drone_models import DRONE_CLASSES, DRONE_MODELS, DroneClass, PhysicalSpec, drag_accel_coeff
 
 G = 9.81  # m/s^2
 RHO_AIR = 1.225  # kg/m^3, sea level
@@ -49,11 +51,12 @@ DOWNWASH_V_THRESHOLD = 4.0  # m/s
 # -----------------------------------------------------------------------------
 # Energy model (D12)
 # -----------------------------------------------------------------------------
-# Published multirotor energy models disagree by 3-5x [EnergyBench21], so this
-# model is for comparing algorithms with each other, not absolute claims.
+# Published multirotor energy models disagree by 3-5x [EnergyBench21], so hover
+# power comes from each model's datasheet (battery / rated hover endurance, D18);
+# momentum theory only scales it with payload. Drag (the same per-model drag the
+# planners and the simulator use, D19), acceleration and climb are added on top
+# with the efficiency below.
 POWER_EFFICIENCY = 0.70  # PLACEHOLDER: figure of merit x motor/ESC efficiency.
-DRAG_COEFF = 1.0  # PLACEHOLDER: bluff-body drag coefficient.
-FRONTAL_AREA_FACTOR = 0.3  # PLACEHOLDER: frontal area = factor * pi * r^2.
 BATTERY_RESERVE_FRACTION = 0.20  # keep 20 % of capacity in reserve.
 
 # -----------------------------------------------------------------------------
@@ -67,45 +70,12 @@ DEPARTURE_MOVE_M = 0.5  # moved this far from the pad = departed
 # Physical specs and separation
 # =============================================================================
 
-@dataclasses.dataclass(frozen=True)
-class PhysicalSpec:
-    """Physical data of a drone class, as it would appear in its registration.
+# Drone data comes from the registration dataset (drone_models.py, D18).
+# PHYSICAL_SPECS is keyed by model id or class name (class = its reference model).
+PHYSICAL_SPECS = DRONE_CLASSES
 
-    Attributes:
-        empty_mass_kg: Take-off mass without payload.
-        rotor_count: Number of rotors.
-        rotor_diameter_m: Diameter of one rotor.
-        battery_capacity_wh: Usable battery capacity at 100 % charge.
-        max_climb_ms: Maximum vertical speed.
-    """
-
-    empty_mass_kg: float
-    rotor_count: int
-    rotor_diameter_m: float
-    battery_capacity_wh: float
-    max_climb_ms: float
-
-    @property
-    def disk_area_m2(self) -> float:
-        """Total rotor disk area."""
-        return self.rotor_count * math.pi * (self.rotor_diameter_m / 2) ** 2
-
-    @property
-    def equivalent_diameter_m(self) -> float:
-        """Diameter of one disk with the same total area."""
-        return math.sqrt(4 * self.disk_area_m2 / math.pi)
-
-
-# PLACEHOLDER values for the three classes in strategic_optimizer.DRONE_CLASSES.
-# Battery sizes give roughly 30-35 min of hover, typical for multirotors.
-PHYSICAL_SPECS: Dict[str, PhysicalSpec] = {
-    "SCOUT": PhysicalSpec(1.4, 4, 0.25, 60.0, 5.0),
-    "COURIER": PhysicalSpec(4.0, 4, 0.40, 170.0, 4.0),
-    "HEAVY_LIFT": PhysicalSpec(12.0, 6, 0.55, 520.0, 3.0),
-}
-
-# Reference airframe used only to check the downwash calibration.
-CRAZYFLIE_SPEC = PhysicalSpec(0.033, 4, 0.046, 0.0, 1.0)
+# Reference airframe used to check the downwash calibration against [Preiss17].
+CRAZYFLIE_SPEC = DRONE_MODELS["bitcraze_crazyflie_2_1"]
 
 
 def induced_velocity(spec: PhysicalSpec, payload_kg: float = 0.0) -> float:
@@ -259,14 +229,17 @@ def band_index(altitude_m: float, bands: Sequence[Tuple[float, float]]) -> int:
 # =============================================================================
 
 def hover_power_w(spec: PhysicalSpec, payload_kg: float = 0.0) -> float:
-    """Electrical hover power from momentum theory, in watts."""
-    thrust = (spec.empty_mass_kg + payload_kg) * G
-    return thrust**1.5 / math.sqrt(2 * RHO_AIR * spec.disk_area_m2) / POWER_EFFICIENCY
+    """Electrical hover power in watts.
+
+    The datasheet sets it at empty mass (battery / rated hover endurance);
+    momentum theory (hover power ~ thrust^1.5) scales it with payload.
+    """
+    rated = spec.battery_capacity_wh / (spec.nominal_hover_endurance_min / 60.0)
+    return rated * ((spec.empty_mass_kg + payload_kg) / spec.empty_mass_kg) ** 1.5
 
 
 def flight_power_w(
-    spec: PhysicalSpec,
-    physical_radius_m: float,
+    spec: DroneClass,
     velocity: np.ndarray,
     acceleration: np.ndarray,
     payload_kg: float = 0.0,
@@ -277,8 +250,7 @@ def flight_power_w(
     """
     mass = spec.empty_mass_kg + payload_kg
     speed = np.linalg.norm(velocity, axis=-1)
-    frontal = FRONTAL_AREA_FACTOR * math.pi * physical_radius_m**2
-    drag = 0.5 * RHO_AIR * DRAG_COEFF * frontal * speed**3
+    drag = spec.drag_force_coeff * speed**3
     kinetic = np.maximum(0.0, mass * np.sum(acceleration * velocity, axis=-1))
     climb = np.maximum(0.0, mass * G * (-velocity[:, 2]))  # NED: up is -z
     return hover_power_w(spec, payload_kg) + (drag + kinetic + climb) / POWER_EFFICIENCY
@@ -312,17 +284,30 @@ class DroneMetrics:
     accel_limit_exceeded_s: float = 0.0  # time flying above the class accel limit
 
 
-def min_transit_time(distance_m: float, v_max: float, a_max: float) -> float:
+def min_transit_time(distance_m: float, v_max: float, a_max: float, drag_k: float = 0.0) -> float:
     """Lower bound on the time to reach the arrival-tolerance boundary.
 
-    Starts from rest and may cross the boundary at full speed, so it never
-    overestimates the ideal time (delays are then never negative for a
-    plan that respects the limits).
+    Starts from rest at full thrust and may cross the boundary at full speed,
+    so it never overestimates the ideal time (delays are then never negative
+    for a plan that respects the limits). With quadratic drag k (D19) the
+    speed approaches the terminal speed v_t = sqrt(a_max / k) as
+    v_t * tanh(a_max t / v_t), so d = (v_t^2 / a_max) * ln cosh(a_max t / v_t).
     """
     if distance_m <= 0:
         return 0.0
     if a_max <= 0 or not math.isfinite(a_max):
         return distance_m / v_max
+    if drag_k > 0:
+        v_t = math.sqrt(a_max / drag_k)
+        if v_t <= v_max * (1 + 1e-9):  # drag-limited: never reaches v_max
+            x = distance_m * a_max / v_t**2  # arccosh(e^x), stable for large x
+            return v_t / a_max * (x + math.log1p(math.sqrt(-math.expm1(-2 * x))))
+        t_cap = v_t / a_max * math.atanh(v_max / v_t)
+        s_cap = v_t**2 / a_max * math.log(math.cosh(a_max * t_cap / v_t))
+        if distance_m >= s_cap:
+            return t_cap + (distance_m - s_cap) / v_max
+        x = distance_m * a_max / v_t**2
+        return v_t / a_max * (x + math.log1p(math.sqrt(-math.expm1(-2 * x))))
     if distance_m >= v_max**2 / (2 * a_max):  # reaches cruise speed
         return distance_m / v_max + v_max / (2 * a_max)
     return math.sqrt(2 * distance_m / a_max)
@@ -339,24 +324,31 @@ class FleetMetrics:
     bands: List[Tuple[float, float]]
 
     def summary(self) -> dict:
-        """Aggregates for tables and the web UI."""
-        d = self.drones
+        """Aggregates for tables and the web UI.
+
+        Delay and energy totals cover only drones that reached their goal; a
+        drone that never arrives has no meaningful delay and is counted in
+        ``not_reached`` instead.
+        """
+        all_drones = self.drones
+        d = [m for m in all_drones if m.reached_goal]
         delays = [m.total_delay_s for m in d]
         return {
             "separation_violations": self.separation_violations,
             "min_separation_norm": round(self.min_separation_norm, 3),
             "min_euclidean_separation_m": round(self.min_euclidean_separation_m, 2),
-            "reached_goal": sum(m.reached_goal for m in d),
-            "num_drones": len(d),
+            "reached_goal": len(d),
+            "not_reached": len(all_drones) - len(d),
+            "num_drones": len(all_drones),
             "total_delay_s": round(sum(delays), 2),
             "max_delay_s": round(max(delays), 2) if delays else 0.0,
             "ground_delay_s": round(sum(m.ground_delay_s for m in d), 2),
             "hover_time_s": round(sum(m.hover_time_s for m in d), 2),
             "extra_flight_time_s": round(sum(m.extra_flight_time_s for m in d), 2),
             "energy_wh": round(sum(m.energy_wh for m in d), 2),
-            "battery_failures": sum(not m.battery_ok for m in d),
-            "layer_transitions": sum(len(m.layer_transitions) for m in d),
-            "accel_limit_exceeded_s": round(sum(m.accel_limit_exceeded_s for m in d), 2),
+            "battery_failures": sum(not m.battery_ok for m in all_drones),
+            "layer_transitions": sum(len(m.layer_transitions) for m in all_drones),
+            "accel_limit_exceeded_s": round(sum(m.accel_limit_exceeded_s for m in all_drones), 2),
             "num_bands": len(self.bands),
         }
 
@@ -411,7 +403,15 @@ def compute_fleet_metrics(
         p, v = pos[:, i], vel[:, i]
         speed = np.linalg.norm(v, axis=-1)
         moved = (np.linalg.norm(p - p[0], axis=-1) > DEPARTURE_MOVE_M) | (speed > HOVER_SPEED_MS)
-        dep = int(np.argmax(moved)) if moved.any() else steps
+        # Departure time: the last sample at which the drone was still exactly
+        # on its pad, before it clearly moved. A slow start can take several
+        # samples to pass the thresholds, but it began when it left the pad.
+        if moved.any():
+            first = int(np.argmax(moved))
+            on_pad = np.linalg.norm(p[: first + 1] - p[0], axis=-1) < 1e-6
+            dep = int(np.nonzero(on_pad)[0].max())
+        else:
+            dep = steps
         at_goal = np.linalg.norm(p - goal_pos[i], axis=-1) <= arrival_tolerance_m
         at_goal[:dep] = False
         reached = bool(at_goal.any())
@@ -424,8 +424,10 @@ def compute_fleet_metrics(
         ground = dep * dt if dep < steps else steps * dt
         flight = (arr - dep) * dt if dep < steps else 0.0
         a_max = float(max_accels[i]) if max_accels is not None else math.inf
+        v_max = max(float(max_speeds[i]), 1e-6)
+        drag_k = drag_accel_coeff(v_max, a_max) if math.isfinite(a_max) else 0.0
         to_tolerance = max(0.0, float(np.linalg.norm(goal_pos[i] - p[0])) - arrival_tolerance_m)
-        direct = min_transit_time(to_tolerance, max(max_speeds[i], 1e-6), a_max)
+        direct = min_transit_time(to_tolerance, v_max, a_max, drag_k)
         extra = flight - hover - direct
         total = ground + hover + extra
         dist = float(np.sum(np.linalg.norm(np.diff(p[fly], axis=0), axis=-1))) if dep < steps else 0.0
@@ -434,12 +436,14 @@ def compute_fleet_metrics(
         over_accel = 0.0
         if dep < steps and arr > dep:
             acc = np.gradient(v[fly], dt, axis=0)
-            power = flight_power_w(spec, physical_radii[i], v[fly], acc, payloads[i])
+            power = flight_power_w(spec, v[fly], acc, payloads[i])
             energy = float(np.sum(power[:-1]) * dt / 3600.0)
             if math.isfinite(a_max):
-                # Finite differences of v; 10 % slack for sampling noise.
-                step_acc = np.linalg.norm(np.diff(v[fly], axis=0), axis=-1) / dt
-                over_accel = float(np.sum(step_acc > 1.1 * a_max) * dt)
+                # The limit is on thrust: net acceleration plus the drag it
+                # overcomes (D19). Finite differences; 10 % slack for sampling noise.
+                v_mid = 0.5 * (v[fly][1:] + v[fly][:-1])
+                thrust = np.diff(v[fly], axis=0) / dt + drag_k * np.linalg.norm(v_mid, axis=-1, keepdims=True) * v_mid
+                over_accel = float(np.sum(np.linalg.norm(thrust, axis=-1) > 1.1 * a_max) * dt)
         else:
             energy = 0.0
         available = spec.battery_capacity_wh * socs[i] - BATTERY_RESERVE_FRACTION * spec.battery_capacity_wh

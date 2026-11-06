@@ -152,6 +152,20 @@
       background: #00e5ff;
       color: #020617;
     }
+    .hud-btn:disabled {
+      opacity: 0.4;
+      cursor: not-allowed;
+    }
+    #btn-move {
+      font-size: 13px;
+      padding: 10px;
+    }
+    #flight-status {
+      font-size: 11px;
+      color: #94a3b8;
+      margin-top: 8px;
+      min-height: 15px;
+    }
     /* Telemetry Cards */
     .telemetry-tray {
       position: absolute;
@@ -202,6 +216,14 @@
       font-weight: 700;
       color: #f8fafc;
     }
+    .uav-model {
+      font-size: 11px;
+      color: #94a3b8;
+      margin: -4px 0 6px;
+      white-space: nowrap;
+      overflow: hidden;
+      text-overflow: ellipsis;
+    }
     .uav-mode {
       font-size: 10px;
       font-weight: 600;
@@ -226,6 +248,31 @@
       font-family: monospace;
       font-weight: 600;
     }
+    .plan-panel {
+      position: absolute;
+      top: 96px;
+      left: 20px;
+      z-index: 10;
+      width: 300px;
+      max-height: calc(100vh - 330px);
+      overflow-y: auto;
+      background: rgba(10, 15, 26, 0.85);
+      border: 1px solid rgba(0, 229, 255, 0.25);
+      border-radius: 8px;
+      padding: 12px 14px;
+      backdrop-filter: blur(10px);
+      font-size: 11px;
+    }
+    .plan-grid { display: grid; grid-template-columns: 1fr auto; gap: 3px 10px; font-variant-numeric: tabular-nums; }
+    .plan-grid .k { color: #94a3b8; }
+    .plan-grid .v { color: #e2e8f0; font-family: monospace; text-align: right; }
+    .plan-grid .ok { color: #10b981; }
+    .plan-grid .bad { color: #ef4444; }
+    .plan-grid .warn { color: #f59e0b; }
+    .plan-muted { color: #64748b; }
+    .event-feed { list-style: none; display: flex; flex-direction: column; gap: 4px; }
+    .event-feed li { color: #cbd5e1; padding: 4px 6px; border-left: 2px solid #eab308; background: rgba(234, 179, 8, 0.06); border-radius: 2px; line-height: 1.35; }
+    .event-feed li .t { color: #eab308; font-family: monospace; margin-right: 4px; }
     .legend-box {
       position: absolute;
       bottom: 20px;
@@ -259,21 +306,28 @@
   <div class="hud-header">
     <div class="hud-title">
       <span class="status-badge" id="global-status-badge"></span>
-      3D Tactical UAV Deconfliction
+      U-space Strategic + Tactical Flight Deck
     </div>
     <div class="hud-subtitle">
-      ORCA / RVO2 Engine &bull; Non-Ideal Multirotor 6-DOF Physics &bull; PX4 SITL Telemetry
+      Thrust-based separation ellipsoids &bull; Altitude bands &bull; ORCA tactical layer &bull; 6-DOF physics
     </div>
   </div>
 
   <!-- Control Panel -->
   <div class="control-panel">
-    <div class="panel-section-title">Camera Perspective</div>
+    <div class="panel-section-title">Flight Control</div>
     <div class="btn-group">
-      <button class="hud-btn active" onclick="setCameraView('orbit')">3D Orbit</button>
-      <button class="hud-btn" onclick="setCameraView('chase')">Follow Lead</button>
-      <button class="hud-btn" onclick="setCameraView('top')">Tactical</button>
-      <button class="hud-btn" onclick="setCameraView('side')">Profile</button>
+      <button class="hud-btn" id="btn-new-dest" onclick="newDestinations()">New Destinations</button>
+      <button class="hud-btn" id="btn-move" onclick="togglePause()">&#x25B6; Move</button>
+    </div>
+    <div id="flight-status">Connecting&hellip;</div>
+
+    <div class="panel-section-title" style="margin-top: 14px;">Camera Perspective</div>
+    <div class="btn-group" id="camera-btn-group">
+      <button class="hud-btn active" onclick="setCameraView('orbit', this)">3D Orbit</button>
+      <button class="hud-btn" onclick="setCameraView('chase', this)">Follow Lead</button>
+      <button class="hud-btn" onclick="setCameraView('top', this)">Tactical</button>
+      <button class="hud-btn" onclick="setCameraView('side', this)">Profile</button>
     </div>
 
     <div class="panel-section-title" style="margin-top: 14px;">Physical Movement & Disturbance</div>
@@ -293,14 +347,12 @@
       <span class="val-display" id="disp-accel">5.0 m/s&sup2;</span>
     </div>
 
-    <div class="panel-section-title" style="margin-top: 14px;">Altitude Airspace Layers</div>
-    <div class="btn-group" id="layer-filter-buttons" style="margin-bottom: 8px;">
-      <button class="hud-btn active" id="btn-layer-all" onclick="setAltitudeFilter('all')">All Layers</button>
-      <button class="hud-btn" id="btn-layer-90" onclick="setAltitudeFilter('90')">FL090 (90m)</button>
-      <button class="hud-btn" id="btn-layer-105" onclick="setAltitudeFilter('105')">FL105 (105m)</button>
+    <div class="panel-section-title" style="margin-top: 14px;">Altitude Bands (floor &rarr; legal ceiling)</div>
+    <div class="btn-group" id="layer-filter-buttons" style="margin-bottom: 8px; flex-wrap: wrap;">
+      <button class="hud-btn active" id="btn-layer-all" onclick="setAltitudeFilter('all')">All Bands</button>
     </div>
     <div class="control-row">
-      <label>Altitude Layer Planes & Rings</label>
+      <label>Band Boundary Planes</label>
       <input type="checkbox" id="layer-planes" checked onchange="toggleAltitudeFeatures()">
     </div>
     <div class="control-row">
@@ -308,13 +360,13 @@
       <input type="checkbox" id="layer-mast" checked onchange="toggleAltitudeFeatures()">
     </div>
     <div class="control-row">
-      <label>Vertical Tolerance Bands (&plusmn;8m)</label>
+      <label>Band Volumes</label>
       <input type="checkbox" id="layer-bands" onchange="toggleAltitudeFeatures()">
     </div>
 
     <div class="panel-section-title" style="margin-top: 14px;">UAV Dynamics & Safety Layers</div>
     <div class="control-row">
-      <label>Safety Protective Spheres (Bubble)</label>
+      <label>Separation Ellipsoids (downwash-shaped)</label>
       <input type="checkbox" id="layer-bubbles" checked onchange="toggleLayers()">
     </div>
     <div class="control-row">
@@ -328,14 +380,17 @@
 
     <div class="panel-section-title" style="margin-top: 14px;">Strategic Deconfliction Algorithm</div>
     <select id="select-strategic-algo" class="hud-select" onchange="changeStrategicAlgorithm(this.value)" style="width: 100%; background: #0f172a; color: #38bdf8; border: 1px solid #38bdf8; padding: 6px 8px; border-radius: 4px; font-family: monospace; font-size: 11px; margin-bottom: 6px;">
-      <option value="d4orm" selected>D4ORM (Diffusion Denoising) [Zhang et al., IEEE T-RO '26]</option>
-      <option value="sipp">SIPP (Safe Interval Path Planning) [Phillips & Likhachev, ICRA '11]</option>
-      <option value="mppi">MPPI (Path Integral Sampling) [Williams et al., IEEE T-RO '17]</option>
-      <option value="cem">CEM (Cross-Entropy Method) [de Boer et al., Ann. Oper. Res. '05]</option>
-      <option value="straight">Straight-Line (Uncoordinated Baseline) [ASTM F3548-21]</option>
+      <option value="d4orm" selected>D4ORM (learning-free diffusion) [Zhang et al., T-RO '26]</option>
+      <option value="d4orm-d">D4ORM-D (decoupled, main method) [Zhang et al., T-RO '26]</option>
+      <option value="sipp">SIPP (prioritised safe intervals) [Phillips &amp; Likhachev, ICRA '11]</option>
+      <option value="sipp-3d">SIPP-3D (any-angle, free 3D routing) [Yakovlev &amp; Andreychuk, ICAPS '17]</option>
+      <option value="fcfs">FCFS on 4D operational intents [ASTM F3548-21 style]</option>
+      <option value="mppi">MPPI-style sampling [Williams et al., T-RO '18]</option>
+      <option value="cem">CEM (Cross-Entropy Method) [de Boer et al., Ann. OR '05]</option>
+      <option value="straight">Straight-Line (uncoordinated reference)</option>
     </select>
     <div id="algo-research-note" style="font-size: 10px; color: #94a3b8; line-height: 1.4; padding: 6px 8px; background: rgba(15, 23, 42, 0.8); border-radius: 4px; border-left: 2px solid #38bdf8; margin-bottom: 10px;">
-      <b>Strategic Planner:</b> <span id="active-method-label" style="color: #38bdf8; font-weight: 600;">D4ORM (Diffusion Denoising)</span><br>
+      <b>Strategic Planner:</b> <span id="active-method-label" style="color: #38bdf8; font-weight: 600;">D4ORM (learning-free diffusion denoising)</span><br>
       <span id="active-method-ref" style="color: #cbd5e1; font-size: 9.5px;">Paper: <i>Denoising Multi-Robot Trajectories</i> (Zhang et al., IEEE T-RO 2026)</span>
     </div>
 
@@ -346,17 +401,14 @@
       <option value="STD_GPS">Standard GPS (Wide-Area Regional - 25.0m)</option>
     </select>
 
-    <div class="panel-section-title" style="margin-top: 14px;">Scenario Routing Mode</div>
-    <div class="btn-group" id="scenario-mode-buttons" style="margin-bottom: 8px;">
-      <button class="hud-btn active" id="btn-mode-benchmark" onclick="setScenarioMode('benchmark')">Fixed Loop</button>
-      <button class="hud-btn" id="btn-mode-random" onclick="setScenarioMode('random')">Random Missions</button>
-    </div>
-    <button class="hud-btn" id="btn-randomize-now" style="width: 100%; margin-top: 4px;" onclick="randomizeDestinations()">🎲 Randomize Destinations Now</button>
+  </div>
 
-    <div class="btn-group" style="margin-top: 12px;">
-      <button class="hud-btn" onclick="resetScenario()">Reload Scenario</button>
-      <button class="hud-btn" id="btn-pause" onclick="togglePause()">Pause Sim</button>
-    </div>
+  <!-- Strategic Plan Panel (metrics from airspace.compute_fleet_metrics) -->
+  <div class="plan-panel" id="plan-panel">
+    <div class="panel-section-title">Strategic Plan</div>
+    <div id="plan-summary" class="plan-grid"><span class="plan-muted">Waiting for plan…</span></div>
+    <div class="panel-section-title" style="margin-top: 10px;">Layer Notifications</div>
+    <ul id="event-feed" class="event-feed"><li class="plan-muted">No layer changes yet</li></ul>
   </div>
 
   <!-- Real-Time Telemetry Cards -->
@@ -366,18 +418,14 @@
 
   <!-- 3D Vector & Altitude Legend -->
   <div class="legend-box">
-    <div style="font-weight: 700; color: #38bdf8; font-size: 11px; margin-bottom: 6px; letter-spacing: 0.5px;">ALTITUDE AIRSPACE STRATA</div>
+    <div style="font-weight: 700; color: #38bdf8; font-size: 11px; margin-bottom: 6px; letter-spacing: 0.5px;">AIRSPACE &amp; SEPARATION</div>
     <div class="legend-item">
-      <span class="legend-line" style="background: #00e5ff; height: 6px;"></span>
-      <span><b>Layer 1: FL090 (90m AGL)</b> &bull; Cyan Plane (Even UAVs: 02, 04, 06, 08, 10)</span>
+      <span class="legend-line" style="background: linear-gradient(90deg,#00e5ff,#10b981,#eab308,#f97316); height: 6px;"></span>
+      <span><b>Altitude bands</b> between floor and 120 m ceiling; count set by the vertical separation</span>
     </div>
     <div class="legend-item">
-      <span class="legend-line" style="background: #f97316; height: 6px;"></span>
-      <span><b>Layer 2: FL105 (105m AGL)</b> &bull; Orange Plane (Odd UAVs: 01, 03, 05, 07, 09)</span>
-    </div>
-    <div class="legend-item" style="border-top: 1px solid rgba(255,255,255,0.08); padding-top: 4px; margin-top: 4px;">
-      <span class="legend-line" style="background: #eab308; height: 2px;"></span>
-      <span>Vertical Clearance: <b>&Delta;h = 15m Separation Standard</b> (&plusmn;8m bands)</span>
+      <span class="legend-line" style="background: #10b981; height: 8px; border-radius: 4px;"></span>
+      <span><b>Separation ellipsoid</b>: taller below the drone (downwash); red = inside another drone's zone</span>
     </div>
     <div class="legend-item">
       <span class="legend-line" style="background: #00e5ff; border-top: 2px dashed #00e5ff; height: 0;"></span>
@@ -469,6 +517,19 @@
     scene.add(northArrow);
 
     // --- UAV 3D Model Generator ---
+    // Ellipsoid with semi-axes (h, up, down) in the drone's local frame (Y up).
+    function makeZoneGeometry(zone) {
+      const geo = new THREE.SphereGeometry(1.0, 24, 16);
+      const pos = geo.attributes.position;
+      for (let i = 0; i < pos.count; i++) {
+        const y = pos.getY(i);
+        pos.setXYZ(i, pos.getX(i) * zone.horizontal, y * (y >= 0 ? zone.up : zone.down), pos.getZ(i) * zone.horizontal);
+      }
+      pos.needsUpdate = true;
+      geo.computeVertexNormals();
+      return geo;
+    }
+
     function createQuadcopterMesh(colorHex) {
       const group = new THREE.Group();
 
@@ -552,8 +613,8 @@
       skidRight.position.set(2.2, -1.2, 0);
       group.add(skidRight);
 
-      // 3D Protective Safety Bubble (Radius = 25m)
-      const bubbleGeo = new THREE.SphereGeometry(25.0, 24, 16);
+      // Separation ellipsoid (unit sphere, reshaped per drone from the server's zone)
+      const bubbleGeo = new THREE.SphereGeometry(1.0, 24, 16);
       const bubbleMat = new THREE.MeshStandardMaterial({
         color: 0x10b981,
         transparent: true,
@@ -630,12 +691,6 @@
 
       scene.add(wpGroup);
 
-      // Dotted Guidance Line from Drone to Active Waypoint
-      const leadLineGeo = new THREE.BufferGeometry().setFromPoints([new THREE.Vector3(0, 0, 0), new THREE.Vector3(0, 0, 0)]);
-      const leadLineMat = new THREE.LineDashedMaterial({ color: colorHex, dashSize: 4, gapSize: 3, transparent: true, opacity: 0.45 });
-      const leadLine = new THREE.Line(leadLineGeo, leadLineMat);
-      scene.add(leadLine);
-
       return {
         mesh: group,
         rotors: rotors,
@@ -650,7 +705,6 @@
         wpGroup: wpGroup,
         wpRing: wpRing,
         wpInnerRing: wpInnerRing,
-        leadLine: leadLine,
       };
     }
 
@@ -661,14 +715,9 @@
     const altitudeLayersRoot = new THREE.Group();
     scene.add(altitudeLayersRoot);
 
-    const layerGroups = {};       // alt (90, 105) → THREE.Group
+    const layerGroups = {};       // band index → THREE.Group
     let altitudeMastGroup = null; // Vertical elevation ruler tower
-    let selectedAltitudeFilter = 'all'; // 'all', '90', '105'
-
-    // Storage for corridor tube meshes and node spheres
-    const corridorEdgeMeshes = {};  // edge_id → THREE.Mesh (tube)
-    const corridorNodeMeshes = {};  // node_id → THREE.Mesh (sphere)
-    let corridorLayerVisible = true;
+    let selectedAltitudeFilter = 'all'; // 'all' or a band index
 
     // Helper: Generate crisp 3D Canvas Billboard Labels (No external font file needed)
     function createBillboardLabel(text, colorHex, bgColor) {
@@ -705,223 +754,127 @@
       return sprite;
     }
 
-    // Initialize stratified horizontal altitude planes, range rings & vertical scale mast
-    function initAltitudeLayers() {
+    // Altitude bands come from the server (airspace.make_bands): floor → legal ceiling.
+    let currentBands = [];
+    const BAND_COLORS = [0x00e5ff, 0x10b981, 0xeab308, 0xf97316, 0xa855f7, 0xec4899, 0x60a5fa, 0x84cc16];
+    const bandColor = (k) => BAND_COLORS[k % BAND_COLORS.length];
+    const bandHex = (k) => '#' + bandColor(k).toString(16).padStart(6, '0');
+
+    function bandOf(alt) {
+      for (const b of currentBands) {
+        if (alt >= b.lo && alt < b.hi) return b.index;
+      }
+      if (currentBands.length && alt === currentBands[currentBands.length - 1].hi) return currentBands.length - 1;
+      return -1;
+    }
+
+    function bandsChanged(bands) {
+      if (!bands || bands.length !== currentBands.length) return true;
+      return bands.some((b, i) => Math.abs(b.lo - currentBands[i].lo) > 0.01 || Math.abs(b.hi - currentBands[i].hi) > 0.01);
+    }
+
+    function initAltitudeLayers(bands) {
       while (altitudeLayersRoot.children.length > 0) {
         altitudeLayersRoot.remove(altitudeLayersRoot.children[0]);
       }
+      Object.keys(layerGroups).forEach(k => delete layerGroups[k]);
+      currentBands = bands || [];
 
-      // Layer 1: FL090 (90m, Cyan) & Layer 2: FL105 (105m, Orange)
-      const layersConfig = [
-        {
-          alt: 90.0,
-          name: 'FL090',
-          label: 'FL090 LAYER (90m AGL)',
-          badgeColor: '#00e5ff',
-          hex: 0x00e5ff,
-          badgePos: new THREE.Vector3(260, 90, 40),
-          desc: 'Layer 1: 90m (Even UAVs: 02, 04, 06, 08, 10)'
-        },
-        {
-          alt: 105.0,
-          name: 'FL105',
-          label: 'FL105 LAYER (105m AGL)',
-          badgeColor: '#f97316',
-          hex: 0xf97316,
-          badgePos: new THREE.Vector3(-260, 105, -40),
-          desc: 'Layer 2: 105m (Odd UAVs: 01, 03, 05, 07, 09)'
-        }
-      ];
+      currentBands.forEach(b => {
+        const hex = bandColor(b.index);
+        const group = new THREE.Group();
+        group.userData = { band: b.index };
 
-      layersConfig.forEach(cfg => {
-        const layerGroup = new THREE.Group();
-        layerGroup.userData = { alt: cfg.alt, name: cfg.name };
-
-        // 1. Semi-transparent Circular Airspace Disc
-        const discGeo = new THREE.CircleGeometry(310, 64);
-        const discMat = new THREE.MeshBasicMaterial({
-          color: cfg.hex,
-          transparent: true,
-          opacity: 0.075,
-          side: THREE.DoubleSide,
-          depthWrite: false,
-        });
-        const disc = new THREE.Mesh(discGeo, discMat);
+        const disc = new THREE.Mesh(
+          new THREE.CircleGeometry(310, 64),
+          new THREE.MeshBasicMaterial({ color: hex, transparent: true, opacity: 0.05, side: THREE.DoubleSide, depthWrite: false })
+        );
         disc.rotation.x = -Math.PI / 2;
-        disc.position.y = cfg.alt;
+        disc.position.y = b.lo;
         disc.userData = { isPlane: true };
-        layerGroup.add(disc);
+        group.add(disc);
 
-        // 2. Concentric Airspace Rings (Perimeter = 260m, Airspace Boundary = 310m)
-        const ringDefs = [
-          { rInner: 38,    rOuter: 40,  opacity: 0.25 }, // Center core
-          { rInner: 238.5, rOuter: 240, opacity: 0.70 }, // Perimeter Stations Ring
-          { rInner: 308.5, rOuter: 310, opacity: 0.40 }, // Outer Airspace Ceiling Ring
-        ];
-        ringDefs.forEach(r => {
-          const ringGeo = new THREE.RingGeometry(r.rInner, r.rOuter, 64);
-          const ringMat = new THREE.MeshBasicMaterial({
-            color: cfg.hex,
-            transparent: true,
-            opacity: r.opacity,
-            side: THREE.DoubleSide,
-            depthWrite: false,
-          });
-          const ringMesh = new THREE.Mesh(ringGeo, ringMat);
-          ringMesh.rotation.x = -Math.PI / 2;
-          ringMesh.position.y = cfg.alt;
-          ringMesh.userData = { isPlane: true };
-          layerGroup.add(ringMesh);
-        });
+        const ring = new THREE.Mesh(
+          new THREE.RingGeometry(308.5, 310, 64),
+          new THREE.MeshBasicMaterial({ color: hex, transparent: true, opacity: 0.5, side: THREE.DoubleSide, depthWrite: false })
+        );
+        ring.rotation.x = -Math.PI / 2;
+        ring.position.y = b.lo;
+        ring.userData = { isPlane: true };
+        group.add(ring);
 
-        // 3. Radial Spoke Lines (Polar grid rays)
-        const spokesGeo = new THREE.BufferGeometry();
-        const spokePoints = [];
-        for (let a = 0; a < 8; a++) {
-          const ang = a * (Math.PI / 4);
-          spokePoints.push(new THREE.Vector3(0, cfg.alt, 0));
-          spokePoints.push(new THREE.Vector3(310 * Math.cos(ang), cfg.alt, 310 * Math.sin(ang)));
-        }
-        spokesGeo.setFromPoints(spokePoints);
-        const spokesMat = new THREE.LineBasicMaterial({
-          color: cfg.hex,
-          transparent: true,
-          opacity: 0.18,
-          depthWrite: false,
-        });
-        const spokesLine = new THREE.LineSegments(spokesGeo, spokesMat);
-        spokesLine.userData = { isPlane: true };
-        layerGroup.add(spokesLine);
+        const slab = new THREE.Mesh(
+          new THREE.CylinderGeometry(310, 310, b.hi - b.lo, 48, 1, true),
+          new THREE.MeshBasicMaterial({ color: hex, transparent: true, opacity: 0.03, side: THREE.DoubleSide, depthWrite: false })
+        );
+        slab.position.y = (b.lo + b.hi) / 2;
+        slab.userData = { isBand: true };
+        group.add(slab);
 
-        // 4. Vertical Tolerance Band Volume (±8m corridor slab)
-        const bandHeight = 16.0; // 90±8m or 105±8m
-        const bandGeo = new THREE.CylinderGeometry(310, 310, bandHeight, 48, 1, true);
-        const bandMat = new THREE.MeshBasicMaterial({
-          color: cfg.hex,
-          transparent: true,
-          opacity: 0.035,
-          side: THREE.DoubleSide,
-          depthWrite: false,
-        });
-        const bandMesh = new THREE.Mesh(bandGeo, bandMat);
-        bandMesh.position.y = cfg.alt;
-        bandMesh.userData = { isBand: true };
-        layerGroup.add(bandMesh);
-
-        // 5. Floating 3D Airspace Badge
-        const badge = createBillboardLabel(cfg.label, cfg.badgeColor);
-        badge.position.copy(cfg.badgePos);
+        const badge = createBillboardLabel(`BAND ${b.index + 1} · ${b.lo.toFixed(0)}–${b.hi.toFixed(0)} m`, bandHex(b.index));
+        badge.position.set(-260, (b.lo + b.hi) / 2, -40 + 30 * (b.index % 2));
         badge.userData = { isPlane: true };
-        layerGroup.add(badge);
+        group.add(badge);
 
-        layerGroups[cfg.alt] = layerGroup;
-        altitudeLayersRoot.add(layerGroup);
+        layerGroups[b.index] = group;
+        altitudeLayersRoot.add(group);
       });
 
-      // 6. Build Vertical Altitude Scale / Elevation Mast
+      if (currentBands.length) {
+        const top = currentBands[currentBands.length - 1].hi;
+        const ceil = new THREE.Mesh(
+          new THREE.RingGeometry(306, 310, 64),
+          new THREE.MeshBasicMaterial({ color: 0xef4444, transparent: true, opacity: 0.7, side: THREE.DoubleSide, depthWrite: false })
+        );
+        ceil.rotation.x = -Math.PI / 2;
+        ceil.position.y = top;
+        altitudeLayersRoot.add(ceil);
+        const lbl = createBillboardLabel(`LEGAL CEILING ${top.toFixed(0)} m`, '#ef4444');
+        lbl.position.set(260, top + 6, 40);
+        altitudeLayersRoot.add(lbl);
+      }
+
       buildAltitudeMast();
+      buildBandFilterButtons();
+      applyAltitudeFilter();
+    }
+
+    function buildBandFilterButtons() {
+      const box = document.getElementById('layer-filter-buttons');
+      if (!box) return;
+      const sel = String(selectedAltitudeFilter);
+      box.innerHTML = `<button class="hud-btn ${sel === 'all' ? 'active' : ''}" id="btn-layer-all" onclick="setAltitudeFilter('all')">All Bands</button>` +
+        currentBands.map(b => `<button class="hud-btn ${sel === String(b.index) ? 'active' : ''}" id="btn-layer-${b.index}" style="color:${bandHex(b.index)}" onclick="setAltitudeFilter('${b.index}')">B${b.index + 1} ${b.lo.toFixed(0)}–${b.hi.toFixed(0)}</button>`).join('');
     }
 
     function buildAltitudeMast() {
       altitudeMastGroup = new THREE.Group();
-      const mastX = 340;
-      const mastZ = -100;
-
-      // Vertical Column from y=0 to y=140
-      const colHeight = 140;
-      const colGeo = new THREE.CylinderGeometry(1.4, 1.4, colHeight, 12);
-      const colMat = new THREE.MeshStandardMaterial({
-        color: 0x334155,
-        metalness: 0.8,
-        roughness: 0.3
-      });
-      const col = new THREE.Mesh(colGeo, colMat);
+      const mastX = 340, mastZ = -100, colHeight = 140;
+      const col = new THREE.Mesh(
+        new THREE.CylinderGeometry(1.4, 1.4, colHeight, 12),
+        new THREE.MeshStandardMaterial({ color: 0x334155, metalness: 0.8, roughness: 0.3 })
+      );
       col.position.set(mastX, colHeight / 2, mastZ);
       altitudeMastGroup.add(col);
 
-      // Base Pedestal
-      const baseGeo = new THREE.CylinderGeometry(12, 14, 3, 16);
-      const baseMat = new THREE.MeshStandardMaterial({ color: 0x1e293b, roughness: 0.6 });
-      const baseMesh = new THREE.Mesh(baseGeo, baseMat);
-      baseMesh.position.set(mastX, 1.5, mastZ);
-      altitudeMastGroup.add(baseMesh);
-
-      // Elevation Shelves & Ticks
-      const ticks = [
-        { y: 0,   text: 'GND (0m)', color: '#94a3b8' },
-        { y: 45,  text: '45m AGL',  color: '#64748b' },
-        { y: 90,  text: 'FL090 (90m)', color: '#00e5ff', linkLayer: 90 },
-        { y: 105, text: 'FL105 (105m)', color: '#f97316', linkLayer: 105 },
-        { y: 135, text: '135m CLR', color: '#64748b' },
-      ];
+      const ticks = [{ y: 0, text: 'GND (0 m)', color: '#94a3b8' }];
+      currentBands.forEach(b => ticks.push({ y: b.lo, text: `${b.lo.toFixed(0)} m${b.index === 0 ? ' floor' : ''}`, color: bandHex(b.index) }));
+      if (currentBands.length) ticks.push({ y: currentBands[currentBands.length - 1].hi, text: `${currentBands[currentBands.length - 1].hi.toFixed(0)} m ceiling`, color: '#ef4444' });
 
       ticks.forEach(t => {
-        // Horizontal tick arm
-        const armGeo = new THREE.CylinderGeometry(0.6, 0.6, 16, 8);
-        const armMat = new THREE.MeshBasicMaterial({ color: new THREE.Color(t.color) });
-        const arm = new THREE.Mesh(armGeo, armMat);
+        const arm = new THREE.Mesh(
+          new THREE.CylinderGeometry(0.6, 0.6, 16, 8),
+          new THREE.MeshBasicMaterial({ color: new THREE.Color(t.color) })
+        );
         arm.rotation.z = Math.PI / 2;
         arm.position.set(mastX - 8, t.y, mastZ);
         altitudeMastGroup.add(arm);
-
-        // Tick Label Sprite
-        const tickSprite = createBillboardLabel(t.text, t.color);
-        tickSprite.scale.set(45, 11, 1);
-        tickSprite.position.set(mastX + 28, t.y, mastZ);
-        altitudeMastGroup.add(tickSprite);
-
-        // Horizontal laser dashed guide line projecting into the altitude disc
-        if (t.linkLayer) {
-          const discRimX = 310 * Math.cos(Math.atan2(mastZ, mastX));
-          const discRimZ = 310 * Math.sin(Math.atan2(mastZ, mastX));
-
-          const lineGeo = new THREE.BufferGeometry().setFromPoints([
-            new THREE.Vector3(mastX - 16, t.y, mastZ),
-            new THREE.Vector3(discRimX, t.y, discRimZ)
-          ]);
-          const lineMat = new THREE.LineDashedMaterial({
-            color: new THREE.Color(t.color),
-            dashSize: 6,
-            gapSize: 4,
-            transparent: true,
-            opacity: 0.65
-          });
-          const guideLine = new THREE.Line(lineGeo, lineMat);
-          guideLine.computeLineDistances();
-          altitudeMastGroup.add(guideLine);
-        }
+        const sprite = createBillboardLabel(t.text, t.color);
+        sprite.scale.set(45, 11, 1);
+        sprite.position.set(mastX + 28, t.y, mastZ);
+        altitudeMastGroup.add(sprite);
       });
-
-      // Vertical Separation Bracket between 90m and 105m (Δh = 15m)
-      const bracketGeo = new THREE.BufferGeometry().setFromPoints([
-        new THREE.Vector3(mastX - 18, 90, mastZ),
-        new THREE.Vector3(mastX - 22, 90, mastZ),
-        new THREE.Vector3(mastX - 22, 105, mastZ),
-        new THREE.Vector3(mastX - 18, 105, mastZ),
-      ]);
-      const bracketMat = new THREE.LineBasicMaterial({ color: 0xeab308, linewidth: 2 });
-      const bracketLine = new THREE.Line(bracketGeo, bracketMat);
-      altitudeMastGroup.add(bracketLine);
-
-      const sepSprite = createBillboardLabel('Δh = 15m Sep', '#eab308', 'rgba(15, 23, 42, 0.92)');
-      sepSprite.scale.set(40, 10, 1);
-      sepSprite.position.set(mastX - 38, 97.5, mastZ);
-      altitudeMastGroup.add(sepSprite);
-
       altitudeLayersRoot.add(altitudeMastGroup);
-    }
-
-    // Altitude → colour mapping (matches strategic_planner.py levels)
-    function altitudeToColor(alt_m) {
-      if (alt_m <= 90)  return new THREE.Color(0x00e5ff); // 90 m  → cyan
-      if (alt_m <= 105) return new THREE.Color(0xf97316); // 105 m → orange
-      return new THREE.Color(0xa855f7);                   // other → purple
-    }
-
-    // NED → Three.js coordinate conversion
-    // NED: x=North, y=East, z=Down  →  THREE: X=East, Y=Altitude(up), Z=-North
-    function nedToThree(x, y, z) {
-      return new THREE.Vector3(y, -z, -x);
     }
 
     function setAltitudeFilter(filter) {
@@ -943,11 +896,8 @@
       const showBands = document.getElementById('layer-bands') ? document.getElementById('layer-bands').checked : false;
 
       // 1. Layer Planes & Rings
-      Object.entries(layerGroups).forEach(([altStr, group]) => {
-        const alt = parseFloat(altStr);
-        const matchesFilter = (selectedAltitudeFilter === 'all') ||
-          (selectedAltitudeFilter === '90' && alt <= 95) ||
-          (selectedAltitudeFilter === '105' && alt > 95);
+      Object.values(layerGroups).forEach(group => {
+        const matchesFilter = (selectedAltitudeFilter === 'all') || String(group.userData.band) === String(selectedAltitudeFilter);
 
         group.visible = matchesFilter;
 
@@ -968,46 +918,26 @@
       // 3. Update UAV Visibility based on filter
       Object.values(uavs).forEach(u => {
         const uavAlt = u.currentAltitude || 90;
-        const matchesFilter = (selectedAltitudeFilter === 'all') ||
-          (selectedAltitudeFilter === '90' && uavAlt <= 97.5) ||
-          (selectedAltitudeFilter === '105' && uavAlt > 97.5);
+        const matchesFilter = (selectedAltitudeFilter === 'all') || String(bandOf(uavAlt)) === String(selectedAltitudeFilter);
 
         const showRibbons = document.getElementById('layer-ribbons') ? document.getElementById('layer-ribbons').checked : true;
         if (matchesFilter) {
           u.mesh.visible = true;
           if (u.trailLine) u.trailLine.visible = showRibbons;
-          if (u.leadLine) u.leadLine.visible = true;
           if (u.wpGroup) u.wpGroup.visible = true;
         } else {
           u.mesh.visible = false;
           if (u.trailLine) u.trailLine.visible = false;
-          if (u.leadLine) u.leadLine.visible = false;
           if (u.wpGroup) u.wpGroup.visible = false;
         }
       });
     }
 
-    function renderCorridorGraph(data) {
-      // Corridors / Doors removed for open 3D airspace strategic deconfliction
-      return;
-    }
-
-    // Apply SIPP drone_plans overlay onto UAV telemetry cards (called from handleTelemetryTick)
-    let lastSippPlans = {};
-    function handleCorridorTelemetry(data) {
-      renderCorridorGraph(data);
-      lastSippPlans = data.drone_plans || {};
-      if (data.scenario_mode) {
-        document.querySelectorAll('#scenario-mode-buttons .hud-btn').forEach(b => b.classList.remove('active'));
-        const btn = document.getElementById(`btn-mode-${data.scenario_mode}`);
-        if (btn) btn.classList.add('active');
-      }
-    }
-
     // --- State Storage ---
     const uavs = {};
     let cameraMode = 'orbit';
-    let isPaused = false;
+    let isPaused = true;     // mirrors the server; drones only fly after Move
+    let isPlanning = false;
 
     const uavColorPalette = {
       'UAV-01': 0x00e5ff, // Electric Cyan
@@ -1017,10 +947,11 @@
       'UAV-05': 0xa855f7, // Royal Purple
       'UAV-06': 0xeab308, // Golden Yellow
       'UAV-07': 0xec4899, // Hot Pink
-      'UAV-08': 0x06b6d4, // Sky Cyan
+      'UAV-08': 0xf8fafc, // White
       'UAV-09': 0x84cc16, // Lime Green
-      'UAV-10': 0x6366f1, // Indigo
-      'Ego':    0x00e5ff,
+      'UAV-10': 0x3b82f6, // Blue
+      'UAV-11': 0x2dd4bf, // Teal
+      'UAV-12': 0xfb7185, // Rose
     };
 
     // --- 3D Flight Ribbon Trail ---
@@ -1061,12 +992,7 @@
 
       evtSource.onmessage = (event) => {
         try {
-          const payload = JSON.parse(event.data);
-          if (payload.type === 'corridor_telemetry') {
-            handleCorridorTelemetry(payload);
-          } else {
-            handleTelemetryTick(payload);
-          }
+          handleTelemetryTick(JSON.parse(event.data));
         } catch (e) {
           console.error(e);
         }
@@ -1080,8 +1006,78 @@
     // --- Frame Update Logic ---
     let anyConflictGlobal = false;
 
+    function setVelocityArrow(arrow, show, vNorth, vEast) {
+      const x = vEast || 0, z = -(vNorth || 0);
+      const len = Math.hypot(x, z);
+      arrow.visible = show && len > 0.1;
+      if (arrow.visible) {
+        arrow.setDirection(new THREE.Vector3(x / len, 0, z / len));
+        arrow.setLength(len * 1.5, 3, 1.5);
+      }
+    }
+
+    function clearTrails() {
+      Object.values(uavs).forEach(u => {
+        u.trailPoints = [];
+        if (u.trailLine) u.trailLine.geometry.setFromPoints([]);
+      });
+    }
+
+    function setText(id, text) {
+      const el = document.getElementById(id);
+      if (el.textContent !== text) el.textContent = text;
+    }
+
+    function syncFlightState(data) {
+      isPaused = data.paused;
+      isPlanning = data.planning;
+      const p = data.progress;
+      const failed = !!(p && p.error);
+      document.getElementById('btn-move').disabled = isPlanning || failed;
+      document.getElementById('btn-new-dest').disabled = isPlanning;
+      document.getElementById('select-strategic-algo').disabled = isPlanning;
+      document.getElementById('select-sensor-profile').disabled = isPlanning;
+      setText('btn-move', isPaused ? '\u25B6 Move' : '\u23F8 Pause');
+
+      let status;
+      if (isPlanning) {
+        status = (p && p.round > 0)
+          ? `Planning ${p.method.toUpperCase()} · iteration ${p.iterations}/${p.max_iterations} · ${p.violations} conflicts · ${p.reached}/${p.num_drones} reach goal · ${p.elapsed_s}s`
+          : `Planning ${p ? p.method.toUpperCase() : ''}…`;
+      } else if (failed) {
+        status = p.error;
+      } else if (!isPaused) {
+        status = `Flying · t = ${data.sim_time.toFixed(1)} s`;
+      } else if (data.sim_time === 0) {
+        status = 'Plan ready · press Move to fly';
+      } else if ((data.uavs || []).every(u => u.status === 'landed' || u.status === 'no_plan')) {
+        status = 'Mission complete · Move replays it, New Destinations draws new goals';
+      } else {
+        status = `Paused at t = ${data.sim_time.toFixed(1)} s`;
+      }
+      setText('flight-status', status);
+    }
+
+    let lastProgressRound = null;
+    let lastSimTime = 0;
+
     function handleTelemetryTick(data) {
-      if (isPaused) return;
+      const planningStarted = data.planning && !isPlanning;
+      const restarted = data.sim_time < lastSimTime;   // replay or new plan put drones back on pads
+      lastSimTime = data.sim_time;
+      syncFlightState(data);
+
+      if (planningStarted || restarted) clearTrails();
+      if (data.plan_id !== lastPlanId) {
+        lastPlanId = data.plan_id;
+        clearTrails();
+        resetEventFeed();
+        fetchStrategicTrajectories();
+      } else if (planningStarted || (data.planning && data.progress && data.progress.round !== lastProgressRound)) {
+        lastProgressRound = data.progress ? data.progress.round : null;
+        fetchStrategicTrajectories();   // draw the planner's latest round
+      }
+      renderEventFeed(data.events || []);
 
       const activeList = data.uavs || [];
       anyConflictGlobal = false;
@@ -1102,14 +1098,11 @@
         const pz = -item.x;              // -North (camera looks along -Z)
 
         u.currentAltitude = py;
-        const matchesFilter = (selectedAltitudeFilter === 'all') ||
-          (selectedAltitudeFilter === '90' && py <= 97.5) ||
-          (selectedAltitudeFilter === '105' && py > 97.5);
+        const matchesFilter = (selectedAltitudeFilter === 'all') || String(bandOf(py)) === String(selectedAltitudeFilter);
 
         u.mesh.visible = matchesFilter;
         if (!matchesFilter) {
           if (u.trailLine) u.trailLine.visible = false;
-          if (u.leadLine) u.leadLine.visible = false;
           if (u.wpGroup) u.wpGroup.visible = false;
           return;
         }
@@ -1133,16 +1126,21 @@
           r.rotation.y = (idx % 2 === 0 ? phase : -phase);
         });
 
-        // Protective Bubble Separation Status (Dynamically scaled by sensor profile)
-        const profile = item.sensor_profile || currentSensorProfile;
-        const currentBubbleRadius = (profile === 'UWB' ? 2.5 : (profile === 'RTK_GPS' ? 6.0 : 25.0));
-        const bubbleScale = currentBubbleRadius / 25.0;
-        u.bubble.scale.setScalar(bubbleScale);
-        u.ring.scale.setScalar(bubbleScale);
+        // Separation ellipsoid: horizontal semi-axis, shorter above, longer below (downwash, D1)
+        const zone = item.zone || { horizontal: 2.5, up: 2.5, down: 2.5 };
+        const zoneKey = `${zone.horizontal.toFixed(2)}|${zone.up.toFixed(2)}|${zone.down.toFixed(2)}`;
+        if (u.zoneKey !== zoneKey) {
+          u.bubble.geometry.dispose();
+          u.bubble.geometry = makeZoneGeometry(zone);
+          u.zoneKey = zoneKey;
+          u.ring.scale.setScalar(zone.horizontal / 25.0);
+        }
+        u.bubble.scale.setScalar(1.0);
 
         const inConflict = item.in_conflict || false;
         if (inConflict) anyConflictGlobal = true;
-        const bubbleColor = inConflict ? 0xef4444 : (item.min_dist < (currentBubbleRadius * 2.0) ? 0xf59e0b : 0x10b981);
+        const nearNorm = (item.min_sep_norm !== undefined && item.min_sep_norm < 2.0);
+        const bubbleColor = inConflict ? 0xef4444 : (nearNorm ? 0xf59e0b : 0x10b981);
         u.bubble.material.color.setHex(bubbleColor);
         u.ring.material.color.setHex(bubbleColor);
         u.bubble.material.opacity = inConflict ? 0.35 : 0.14;
@@ -1152,65 +1150,21 @@
         u.dropLine.geometry.setFromPoints(dropPoints);
         u.dropLine.computeLineDistances();
 
-        // 3D Velocity Vectors
+        // Velocity vectors: preferred (cyan), ORCA command (orange), actual (yellow).
+        // Hidden when the drone is at rest so a parked drone shows no arrows.
         const showVec = document.getElementById('layer-vectors').checked;
-        u.vPrefArrow.visible = showVec;
-        u.vCmdArrow.visible = showVec;
-        u.vActArrow.visible = showVec;
+        setVelocityArrow(u.vPrefArrow, showVec, item.vx_pref, item.vy_pref);
+        setVelocityArrow(u.vCmdArrow, showVec, item.vx_cmd, item.vy_cmd);
+        setVelocityArrow(u.vActArrow, showVec, item.vx, item.vy);
 
-        if (showVec) {
-          // Pref Vector (Cyan)
-          const vpx = item.vy_pref || 0;
-          const vpz = -(item.vx_pref || 0);
-          const vprefLen = Math.hypot(vpx, vpz);
-          if (vprefLen > 0.1) {
-            u.vPrefArrow.setDirection(new THREE.Vector3(vpx / vprefLen, 0, vpz / vprefLen));
-            u.vPrefArrow.setLength(vprefLen * 1.5, 3, 1.5);
-          }
+        // Destination beacon (one per drone)
+        u.wpGroup.visible = true;
+        u.wpGroup.position.set(item.dest_y, 0, -item.dest_x);
+        u.wpRing.position.y = -item.dest_z;
+        u.wpInnerRing.position.y = -item.dest_z;
 
-          // Cmd Vector (Orange)
-          const vcx = item.vy_cmd || 0;
-          const vcz = -(item.vx_cmd || 0);
-          const vcmdLen = Math.hypot(vcx, vcz);
-          if (vcmdLen > 0.1) {
-            u.vCmdArrow.setDirection(new THREE.Vector3(vcx / vcmdLen, 0, vcz / vcmdLen));
-            u.vCmdArrow.setLength(vcmdLen * 1.5, 3, 1.5);
-          }
-
-          // Act Vector (Yellow)
-          const vax = item.vy || 0;
-          const vaz = -(item.vx || 0);
-          const vactLen = Math.hypot(vax, vaz);
-          if (vactLen > 0.1) {
-            u.vActArrow.setDirection(new THREE.Vector3(vax / vactLen, 0, vaz / vactLen));
-            u.vActArrow.setLength(vactLen * 1.5, 3, 1.5);
-          }
-        }
-
-        // 3D Destination Beacon & Strategic Guidance Line
-        const goalX = (item.dest_x !== undefined) ? item.dest_x : item.target_x;
-        const goalY = (item.dest_y !== undefined) ? item.dest_y : item.target_y;
-        const goalZ = (item.dest_z !== undefined) ? item.dest_z : item.target_z;
-        if (goalX !== undefined && u.wpGroup) {
-          const wpx = goalY;
-          const wpy = -goalZ;
-          const wpz = -goalX;
-          u.wpGroup.visible = true;
-          u.wpGroup.position.set(wpx, 0, wpz);
-          u.wpRing.position.y = wpy;
-          if (u.wpInnerRing) u.wpInnerRing.position.y = wpy;
-          u.wpRing.rotation.z += 0.03;
-          if (u.wpInnerRing) u.wpInnerRing.rotation.z -= 0.03;
-
-          u.leadLine.geometry.setFromPoints([
-            new THREE.Vector3(px, py, pz),
-            new THREE.Vector3(wpx, wpy, wpz)
-          ]);
-          u.leadLine.computeLineDistances();
-        }
-
-        // 3D Ribbon Trail
-        updateTrail(u, new THREE.Vector3(px, py, pz));
+        // Flown-path trail only grows while flying
+        if (!isPaused) updateTrail(u, new THREE.Vector3(px, py, pz));
       });
 
       // Update Global Status Badge & Console Conflict Alert
@@ -1226,7 +1180,7 @@
       }
 
       // Update Camera Tracking
-      const leadDrone = uavs['UAV-01'] || uavs['Ego'];
+      const leadDrone = uavs['UAV-01'];
       if (cameraMode === 'chase' && leadDrone) {
         const dronePos = leadDrone.mesh.position;
         const droneRotY = leadDrone.mesh.rotation.y;
@@ -1253,46 +1207,40 @@
         card.style.borderLeftColor = uavColorPalette[u.id] ? `#${uavColorPalette[u.id].toString(16).padStart(6, '0')}` : '#00e5ff';
 
         const speed = Math.hypot(u.vx, u.vy).toFixed(1);
+        const maxSpeed = u.max_speed_ms !== undefined ? u.max_speed_ms.toFixed(0) : '—';
         const alt = (-u.z).toFixed(1);
-        const err = (u.tracking_error_ms || 0).toFixed(2);
-        const roll = (u.roll_deg || 0).toFixed(1);
-        const pitch = (u.pitch_deg || 0).toFixed(1);
-        const minDist = (u.min_dist || 999).toFixed(1);
-        const wpIdx = (u.wp_index !== undefined ? u.wp_index + 1 : 1);
+        const errVal = u.tracking_error_ms || 0;
 
-        const sippEdge = u.sipp_edge || 'E_--';
-        const sippLeg = u.sipp_leg || `${wpIdx}/4`;
-        const sippSpeed = (u.sipp_speed !== undefined ? u.sipp_speed.toFixed(1) : speed);
-        const missionType = u.mission_type || 'PATROL';
+        const band = (u.band !== undefined && u.band >= 0) ? u.band : bandOf(parseFloat(alt));
+        const bandTxt = band >= 0 && currentBands[band] ? `B${band + 1} ${currentBands[band].lo.toFixed(0)}–${currentBands[band].hi.toFixed(0)} m` : 'outside';
+        const bandCol = band >= 0 ? bandHex(band) : '#ef4444';
+        const layerBadgeHtml = `<span style="font-size: 10px; font-weight: 700; padding: 2px 6px; border-radius: 3px; background: rgba(255,255,255,0.06); color: ${bandCol}; border: 1px solid ${bandCol}; margin-left: 6px;">${bandTxt}</span>`;
 
-        const isFL090 = parseFloat(alt) <= 97.5;
-        const layerBadgeHtml = `<span style="font-size: 10px; font-weight: 700; padding: 2px 6px; border-radius: 3px; background: ${isFL090 ? 'rgba(0, 229, 255, 0.2)' : 'rgba(249, 115, 22, 0.2)'}; color: ${isFL090 ? '#00e5ff' : '#f97316'}; border: 1px solid ${isFL090 ? '#00e5ff' : '#f97316'}; margin-left: 6px;">${isFL090 ? 'FL090 (90m)' : 'FL105 (105m)'}</span>`;
-
-        const plan = lastSippPlans[u.id] || {};
-        const origin = u.origin || plan.origin || '';
-        const dest = u.destination || plan.destination || '';
-        const missionRoute = (origin && dest && origin !== dest) ? `${origin} &rarr; ${dest}` : `${sippEdge} (${sippLeg})`;
-
-        const droneClass = u.drone_class || 'COURIER';
-        const stratMethod = (u.strategic_method || 'd4orm').toUpperCase();
-        const classColor = droneClass === 'SCOUT' ? '#00e5ff' : (droneClass === 'HEAVY_LIFT' ? '#f97316' : '#10b981');
+        const droneClass = u.drone_class;
+        const classColor = u.color;
+        const STATUS = { on_pad: ['READY', '#94a3b8'], airborne: ['AIRBORNE', '#38bdf8'], landed: ['LANDED', '#10b981'], no_plan: ['NO PLAN', '#ef4444'] };
+        const [statusTxt, statusCol] = STATUS[u.status] || ['—', '#94a3b8'];
+        const plan = planByDrone[u.id] || {};
+        const delay = plan.total_delay_s !== undefined ? `${plan.total_delay_s.toFixed(1)} s` : '—';
+        const energy = plan.energy_wh !== undefined
+          ? `${plan.energy_wh.toFixed(1)} Wh · ${(100 * plan.energy_wh / plan.battery_wh).toFixed(0)}%` : '—';
+        const energyCol = plan.battery_ok === false ? '#ef4444' : '#f1f5f9';
+        const sepNorm = (u.min_sep_norm !== undefined && u.min_sep_norm < 900) ? u.min_sep_norm.toFixed(2) : '—';
+        const sepCol = sepNorm === '—' ? '#38bdf8' : (u.min_sep_norm < 1 ? '#ef4444' : (u.min_sep_norm < 2 ? '#f59e0b' : '#10b981'));
 
         card.innerHTML = `
           <div class="uav-card-header">
-            <span class="uav-id">${u.id === 'Ego' ? 'EGO (PX4 SITL)' : u.id} <span style="font-size: 10px; font-weight: 700; padding: 2px 5px; border-radius: 3px; background: rgba(56, 189, 248, 0.2); color: ${classColor}; border: 1px solid ${classColor}; margin-left: 4px;">${droneClass}</span> ${layerBadgeHtml}</span>
-            <span class="uav-mode">${u.in_conflict ? 'CONFLICT' : 'CLEAR'}</span>
+            <span class="uav-id">${u.id} <span style="font-size: 10px; font-weight: 700; padding: 2px 5px; border-radius: 3px; background: rgba(56, 189, 248, 0.2); color: ${classColor}; border: 1px solid ${classColor}; margin-left: 4px;">${droneClass}</span> ${layerBadgeHtml}</span>
+            <span class="uav-mode" style="color:${u.in_conflict ? '#ef4444' : statusCol}">${u.in_conflict ? 'CONFLICT' : statusTxt}</span>
           </div>
+          <div class="uav-model" title="${u.model}">${u.model}</div>
           <div class="telemetry-grid">
-            <div class="tel-item"><span>Strategy:</span><span class="tel-val" style="color: #38bdf8;">${stratMethod}</span></div>
-            <div class="tel-item"><span>Sensor:</span><span class="tel-val" style="color: #10b981;">${u.sensor_profile || 'UWB'}</span></div>
-            <div class="tel-item"><span>Corridor:</span><span class="tel-val" style="color: #00e5ff;">${sippEdge} (${sippLeg})</span></div>
-            <div class="tel-item"><span>Mission:</span><span class="tel-val" style="color: #ffd700; font-size: 10px;">${missionRoute}</span></div>
-            <div class="tel-item"><span>Alt (Z):</span><span class="tel-val">${alt} m</span></div>
-            <div class="tel-item"><span>SIPP Spd:</span><span class="tel-val" style="color: #38bdf8;">${sippSpeed} m/s</span></div>
-            <div class="tel-item"><span>Phys Spd:</span><span class="tel-val">${speed} m/s</span></div>
-            <div class="tel-item"><span>Tracking Err:</span><span class="tel-val" style="color: ${err > 1.5 ? '#f59e0b' : '#10b981'};">${err} m/s</span></div>
-            <div class="tel-item"><span>Min Sep:</span><span class="tel-val" style="color: ${minDist < 25 ? '#ef4444' : (minDist < 50 ? '#f59e0b' : '#38bdf8')};">${minDist < 900 ? minDist + 'm' : 'CLEAR'}</span></div>
-            <div class="tel-item"><span>Bank (Roll):</span><span class="tel-val">${roll}&deg;</span></div>
+            <div class="tel-item"><span>Alt:</span><span class="tel-val">${alt} m</span></div>
+            <div class="tel-item"><span>Speed:</span><span class="tel-val">${speed} / ${maxSpeed} m/s</span></div>
+            <div class="tel-item"><span>Planned delay:</span><span class="tel-val" style="color: #ffd700;">${delay}</span></div>
+            <div class="tel-item"><span>Planned energy:</span><span class="tel-val" style="color: ${energyCol};">${energy}</span></div>
+            <div class="tel-item"><span>Sep. ratio:</span><span class="tel-val" style="color: ${sepCol};">${sepNorm}</span></div>
+            <div class="tel-item"><span>Tracking err:</span><span class="tel-val" style="color: ${errVal > 1.5 ? '#f59e0b' : '#10b981'};">${errVal.toFixed(2)} m/s</span></div>
           </div>
         `;
         tray.appendChild(card);
@@ -1300,29 +1248,43 @@
     }
 
     // --- Camera View Functions ---
-    function setCameraView(mode) {
+    function setCameraView(mode, btn) {
       cameraMode = mode;
-      document.querySelectorAll('.control-panel .btn-group .hud-btn').forEach(b => b.classList.remove('active'));
+      document.querySelectorAll('#camera-btn-group .hud-btn').forEach(b => b.classList.remove('active'));
+      if (btn) btn.classList.add('active');
 
       if (mode === 'orbit') {
-        event.target.classList.add('active');
         controls.enabled = true;
         controls.target.set(0, 97.5, 0);
         camera.position.set(0, 260, 420);
       } else if (mode === 'chase') {
-        event.target.classList.add('active');
         controls.enabled = false;
       } else if (mode === 'top') {
-        event.target.classList.add('active');
         controls.enabled = true;
         controls.target.set(0, 0, 0);
         camera.position.set(0, 650, 0.1);
       } else if (mode === 'side') {
-        event.target.classList.add('active');
         controls.enabled = true;
         controls.target.set(0, 97.5, 0);
         camera.position.set(520, 97.5, 0);
       }
+    }
+
+    // --- Flight control (the server is the source of truth; the next tick updates the UI) ---
+    function postJSON(url, body) {
+      return fetch(url, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify(body || {}),
+      });
+    }
+
+    function togglePause() {
+      postJSON('/api/pause', { paused: !isPaused });
+    }
+
+    function newDestinations() {
+      postJSON('/api/new_destinations');
     }
 
     function toggleLayers() {
@@ -1331,9 +1293,6 @@
         u.bubble.visible = showBubbles;
         u.ring.visible = showBubbles;
       });
-
-      const showCorridors = document.getElementById('layer-corridors') ? document.getElementById('layer-corridors').checked : true;
-      corridorLayerVisible = showCorridors;
       applyAltitudeFilter();
     }
 
@@ -1353,205 +1312,44 @@
       });
     }
 
-    function resetScenario() {
-      fetch('/api/reset', { method: 'POST' }).then(() => {
-        fetchStrategicTrajectories();
-      });
-    }
-
-    let currentScenarioMode = 'benchmark';
-
-    function setScenarioMode(mode) {
-      currentScenarioMode = mode;
-      document.querySelectorAll('#scenario-mode-buttons .hud-btn').forEach(b => b.classList.remove('active'));
-      const btn = document.getElementById(`btn-mode-${mode}`);
-      if (btn) btn.classList.add('active');
-
-      const seed = (mode === 'random') ? Math.floor(Math.random() * 1000000) : 42;
-      console.log(`[ACTION LOG] 🔀 Switched scenario mode to: ${mode} (seed: ${seed})`);
-
-      fetch('/api/scenario_mode', {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ mode: mode, seed: seed }),
-      })
-      .then(res => res.json())
-      .then(data => {
-        console.log('[ACTION LOG] 🔀 Scenario mode updated:', data);
-        fetchStrategicTrajectories();
-      })
-      .catch(err => console.error('Mode change failed:', err));
-    }
-
-    function randomizeDestinations() {
-      document.querySelectorAll('#scenario-mode-buttons .hud-btn').forEach(b => b.classList.remove('active'));
-      const rBtn = document.getElementById('btn-mode-random');
-      if (rBtn) rBtn.classList.add('active');
-      currentScenarioMode = 'random';
-
-      const seed = Math.floor(Math.random() * 1000000);
-      console.log(`[ACTION LOG] 🎲 Triggering Randomize Destinations with seed ${seed}`);
-
-      fetch('/api/randomize', {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ seed: seed })
-      })
-      .then(res => res.json())
-      .then(data => {
-        console.log('[ACTION LOG] 🎲 Randomize complete:', data);
-        fetchStrategicTrajectories();
-      })
-      .catch(err => console.error('Randomize failed:', err));
-    }
-
-    function togglePause() {
-      isPaused = !isPaused;
-      document.getElementById('btn-pause').innerText = isPaused ? 'Resume Sim' : 'Pause Sim';
-      fetch('/api/pause', {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ paused: isPaused }),
-      });
-    }
-
-    let currentStrategicMethod = 'd4orm';
-    let currentSensorProfile = 'UWB';
     const strategicPathMeshes = {}; // drone_id -> THREE.Line
-    const destinationMeshes = {};   // drone_id -> THREE.Group (Vertiport landing pad & beacon)
-
-    function updateDestinationMarkers(trajectories) {
-      if (!trajectories) return;
-
-      const currentIds = new Set(trajectories.map(t => t.drone_id));
-      Object.keys(destinationMeshes).forEach(id => {
-        if (!currentIds.has(id)) {
-          scene.remove(destinationMeshes[id]);
-          delete destinationMeshes[id];
-        }
-      });
-
-      trajectories.forEach(t => {
-        const dest = t.destination;
-        if (!dest || dest.three_x === undefined) return;
-
-        let group = destinationMeshes[t.drone_id];
-        const col = uavColorPalette[t.drone_id] || (t.color ? parseInt(t.color.replace('#', '0x')) : 0x00e5ff);
-
-        if (!group) {
-          group = new THREE.Group();
-
-          // 1. Glowing ground landing pad
-          const padGeo = new THREE.RingGeometry(4.0, 7.5, 32);
-          const padMat = new THREE.MeshBasicMaterial({
-            color: col,
-            side: THREE.DoubleSide,
-            transparent: true,
-            opacity: 0.85,
-          });
-          const pad = new THREE.Mesh(padGeo, padMat);
-          pad.rotation.x = Math.PI / 2;
-          pad.position.y = 0.3;
-          group.add(pad);
-
-          // Inner solid core
-          const coreGeo = new THREE.CircleGeometry(2.5, 24);
-          const coreMat = new THREE.MeshBasicMaterial({ color: col, side: THREE.DoubleSide });
-          const coreDot = new THREE.Mesh(coreGeo, coreMat);
-          coreDot.rotation.x = Math.PI / 2;
-          coreDot.position.y = 0.35;
-          group.add(coreDot);
-
-          // 2. Translucent vertical beacon pillar
-          const pillarGeo = new THREE.CylinderGeometry(0.5, 0.5, 1, 16);
-          const pillarMat = new THREE.MeshBasicMaterial({
-            color: col,
-            transparent: true,
-            opacity: 0.28,
-            depthWrite: false,
-          });
-          const pillar = new THREE.Mesh(pillarGeo, pillarMat);
-          group.add(pillar);
-          group.userData.pillar = pillar;
-
-          // 3. Floating destination target reticle at cruise altitude
-          const reticleGeo = new THREE.RingGeometry(3.0, 5.0, 24);
-          const reticleMat = new THREE.MeshBasicMaterial({
-            color: col,
-            side: THREE.DoubleSide,
-            transparent: true,
-            opacity: 0.95,
-          });
-          const reticle = new THREE.Mesh(reticleGeo, reticleMat);
-          reticle.rotation.x = Math.PI / 2;
-          group.add(reticle);
-          group.userData.reticle = reticle;
-
-          // 4. Text Label Billboard
-          const canvas = document.createElement('canvas');
-          canvas.width = 256;
-          canvas.height = 72;
-          const ctx = canvas.getContext('2d');
-          ctx.fillStyle = 'rgba(6, 9, 14, 0.92)';
-          ctx.fillRect(0, 0, 256, 72);
-          ctx.strokeStyle = `#${col.toString(16).padStart(6, '0')}`;
-          ctx.lineWidth = 4;
-          ctx.strokeRect(3, 3, 250, 66);
-          ctx.font = 'bold 28px monospace';
-          ctx.fillStyle = '#ffffff';
-          ctx.textAlign = 'center';
-          ctx.textBaseline = 'middle';
-          ctx.fillText(`DEST ${t.drone_id}`, 128, 36);
-
-          const texture = new THREE.CanvasTexture(canvas);
-          const spriteMat = new THREE.SpriteMaterial({ map: texture, transparent: true });
-          const sprite = new THREE.Sprite(spriteMat);
-          sprite.scale.set(22, 6.2, 1);
-          group.add(sprite);
-          group.userData.sprite = sprite;
-
-          scene.add(group);
-          destinationMeshes[t.drone_id] = group;
-        }
-
-        // Place group at ground coordinates
-        group.position.set(dest.three_x, 0, dest.three_z);
-
-        // Adjust vertical pillar and top reticle
-        const alt = dest.three_y;
-        group.userData.pillar.scale.set(1, Math.max(1, alt), 1);
-        group.userData.pillar.position.y = alt / 2.0;
-
-        group.userData.reticle.position.y = alt;
-        group.userData.sprite.position.y = alt + 7.5;
-      });
-    }
 
     const ALGO_RESEARCH_INFO = {
       'd4orm': {
-        name: 'D4ORM (Diffusion Denoising Trajectory Optimizer)',
-        ref: 'Zhang, Okumura, Shankar, Prorok. "Denoising Multi-Robot Trajectories", IEEE Transactions on Robotics (T-RO), Sept 2026 / arXiv:2609.35651.'
+        name: 'D4ORM (learning-free diffusion denoising)',
+        ref: 'Zhang, Okumura, Shankar, Prorok. "Denoising Multi-Robot Trajectories", IEEE T-RO 2026, arXiv:2609.35651. Separation is a soft penalty.'
+      },
+      'd4orm-d': {
+        name: 'D4ORM-D (decoupled: re-plans failed, collision-grouped drones)',
+        ref: 'Zhang et al., IEEE T-RO 2026, Alg. 3. Main method of this project.'
       },
       'sipp': {
-        name: 'SIPP (Safe Interval Path Planning)',
-        ref: 'Phillips & Likhachev. "SIPP: Safe Interval Path Planning for Dynamic Environments", IEEE ICRA 2011; González et al., Aerospace 2025.'
+        name: 'SIPP (prioritised Safe Interval Path Planning)',
+        ref: 'Phillips & Likhachev. "SIPP: Safe Interval Path Planning for Dynamic Environments", IEEE ICRA 2011. Drones planned one at a time on a detour graph.'
+      },
+      'sipp-3d': {
+        name: 'Any-angle 3D SIPP (free routing on a waypoint lattice)',
+        ref: 'Straight segments at any angle between lattice points at band centres (Yakovlev & Andreychuk, ICAPS 2017; Phillips & Likhachev, ICRA 2011).'
+      },
+      'fcfs': {
+        name: 'FCFS on 4D operational intents (industry baseline)',
+        ref: 'Approved flights are 4D boxes; a new request yields by ground delay, reroute or layer change (ASTM F3548-21 style). Approved plans never change.'
       },
       'mppi': {
-        name: 'MPPI (Model Predictive Path Integral Control)',
-        ref: 'Williams et al. "Information-Theoretic Model Predictive Control", IEEE Transactions on Robotics (T-RO) 2017 & ICRA 2016.'
+        name: 'MPPI-style offline sampling optimiser',
+        ref: 'Williams et al. "Information Theoretic MPC: Theory and Applications to Autonomous Driving", IEEE T-RO 2018. Baseline as in Zhang et al.'
       },
       'cem': {
-        name: 'CEM (Cross-Entropy Method for Trajectory Optimization)',
+        name: 'CEM (Cross-Entropy Method)',
         ref: 'de Boer, Kroese, Mannor, Rubinstein. "A Tutorial on the Cross-Entropy Method", Annals of Operations Research 2005.'
       },
       'straight': {
-        name: 'Straight-Line (Uncoordinated Kinematic Baseline)',
-        ref: 'ASTM F3548-21: Standard Specification for UAS Traffic Management (UTM) Interoperability; baseline in Zhang et al. T-RO 2026.'
+        name: 'Straight-Line (uncoordinated reference)',
+        ref: 'No coordination: shows the unmitigated conflict level. Not an ASTM F3548-21 method.'
       }
     };
 
     function changeStrategicAlgorithm(method) {
-      currentStrategicMethod = method;
       const info = ALGO_RESEARCH_INFO[method];
       if (info) {
         const lbl = document.getElementById('active-method-label');
@@ -1559,103 +1357,127 @@
         if (lbl) lbl.innerText = info.name;
         if (ref) ref.innerHTML = `Paper: <i>${info.ref}</i>`;
       }
-      fetch('/api/set_strategic_method', {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ method: method }),
-      }).then(() => {
-        fetchStrategicTrajectories();
-      });
+      postJSON('/api/set_strategic_method', { method: method });
     }
 
     function changeSensorProfile(profile) {
-      currentSensorProfile = profile;
-      fetch('/api/set_sensor_profile', {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ profile: profile }),
-      }).then(() => {
-        fetch('/api/corridor_graph')
-          .then(res => res.json())
-          .then(data => handleCorridorTelemetry(data));
-        fetchStrategicTrajectories();
-      });
+      postJSON('/api/set_sensor_profile', { profile: profile });
     }
 
+    let planByDrone = {};
+    let lastPlanId = null;
+    const seenEventIds = new Set();
+    let feedItems = [];
+
+    function renderEventFeed(events) {
+      let changed = false;
+      events.forEach(e => {
+        if (seenEventIds.has(e.id)) return;
+        seenEventIds.add(e.id);
+        feedItems.unshift(e);
+        changed = true;
+      });
+      if (!changed) return;
+      feedItems = feedItems.slice(0, 12);
+      const ul = document.getElementById('event-feed');
+      ul.innerHTML = feedItems.map(e => `<li><span class="t">t=${e.t.toFixed(1)}s</span>${e.message}</li>`).join('');
+    }
+
+    function resetEventFeed() {
+      seenEventIds.clear();
+      feedItems = [];
+      const ul = document.getElementById('event-feed');
+      if (ul) ul.innerHTML = '<li class="plan-muted">No layer changes yet</li>';
+    }
+
+    function renderPlanPanel(data) {
+      const s = data.summary || {};
+      const el = document.getElementById('plan-summary');
+      const row = (k, v, cls = '') => `<span class="k">${k}</span><span class="v ${cls}">${v}</span>`;
+      const fmt = (x, d = 1) => (x === null || x === undefined) ? '—' : Number(x).toFixed(d);
+      const p = data.progress;
+      if (data.planning || (p && p.error)) {
+        el.innerHTML = [
+          row('Method', (data.method || '').toUpperCase()),
+          row('Sensor', data.sensor_profile),
+          row('Status', p && p.error ? 'failed' : 'planning…', p && p.error ? 'bad' : 'warn'),
+          ...(p && p.round > 0 ? [
+            row('Iterations', `${p.iterations} / ${p.max_iterations}`),
+            row('Separation violations', p.violations, p.violations ? 'bad' : 'ok'),
+            row('Reach goal', `${p.reached} / ${p.num_drones}`, p.reached < p.num_drones ? 'warn' : 'ok'),
+            row('Elapsed', `${p.elapsed_s} s`),
+          ] : []),
+        ].join('');
+        return;
+      }
+      if (!s.num_drones) { el.innerHTML = '<span class="plan-muted">Waiting for plan…</span>'; return; }
+      const failed = (data.failed || []).length;
+      el.innerHTML = [
+        row('Method', (data.method || '').toUpperCase()),
+        row('Sensor', data.sensor_profile),
+        row('Planning time', `${fmt(data.compute_time, 2)} s`),
+        ...(data.iterations !== null && data.iterations !== undefined ? [
+          row('Iterations', data.iterations),
+          row('Stopped because', data.stop_reason || '—', data.valid ? 'ok' : 'warn'),
+        ] : []),
+        row('Separation violations', s.separation_violations, s.separation_violations ? 'bad' : 'ok'),
+        row('Min separation ratio', fmt(s.min_separation_norm, 2), (s.min_separation_norm !== null && s.min_separation_norm < 1) ? 'bad' : 'ok'),
+        row('Reached goal', `${s.reached_goal} / ${s.num_drones}`, s.reached_goal < s.num_drones ? 'warn' : 'ok'),
+        row('Delays below: arrived drones only', ''),
+        row('No safe plan', failed, failed ? 'bad' : 'ok'),
+        row('Total delay', `${fmt(s.total_delay_s)} s`),
+        row('&nbsp;· ground wait', `${fmt(s.ground_delay_s)} s`),
+        row('&nbsp;· hovering', `${fmt(s.hover_time_s)} s`),
+        row('&nbsp;· extra flight', `${fmt(s.extra_flight_time_s)} s`),
+        row('Max delay (one drone)', `${fmt(s.max_delay_s)} s`),
+        row('Energy (fleet)', `${fmt(s.energy_wh)} Wh`),
+        row('Battery failures', s.battery_failures, s.battery_failures ? 'bad' : 'ok'),
+        row('Altitude bands', s.num_bands),
+        row('Planned layer changes', s.layer_transitions),
+        row('Accel-limit breaches', `${fmt(s.accel_limit_exceeded_s)} s`, s.accel_limit_exceeded_s ? 'warn' : 'ok'),
+      ].join('');
+    }
+
+    // Requests can overlap while the planner streams rounds; only the newest response is drawn.
+    let trajectoryRequest = 0;
+
     function fetchStrategicTrajectories() {
+      const req = ++trajectoryRequest;
       fetch('/api/strategic_trajectories')
         .then(res => res.json())
         .then(data => {
-          if (!data || !data.available) {
-            Object.values(strategicPathMeshes).forEach(line => scene.remove(line));
-            return;
-          }
-
-          data.trajectories.forEach(t => {
-            if (!t.points || t.points.length === 0) return;
-
-            // Filter redundant near-duplicate points to ensure clean Catmull-Rom curve
-            const rawVectors = t.points.map(p => new THREE.Vector3(p.three_x, p.three_y, p.three_z));
-            const filteredPts = [rawVectors[0]];
-            for (let i = 1; i < rawVectors.length; i++) {
-              const last = filteredPts[filteredPts.length - 1];
-              if (rawVectors[i].distanceTo(last) > 0.4 || i === rawVectors.length - 1) {
-                filteredPts.push(rawVectors[i]);
-              }
-            }
-
-            if (filteredPts.length < 2) return;
-
-            const curve = new THREE.CatmullRomCurve3(filteredPts);
-            const numSamples = Math.max(40, filteredPts.length * 2);
-            const smoothPts = curve.getPoints(numSamples);
-            smoothPts[smoothPts.length - 1] = filteredPts[filteredPts.length - 1];
-            const geo = new THREE.BufferGeometry().setFromPoints(smoothPts);
-
-            if (!strategicPathMeshes[t.drone_id]) {
-              const mat = new THREE.LineDashedMaterial({
-                color: uavColorPalette[t.drone_id] || 0x38bdf8,
-                dashSize: 4,
-                gapSize: 2,
-                linewidth: 2,
-                transparent: true,
-                opacity: 0.85,
-              });
-              const line = new THREE.Line(geo, mat);
-              line.computeLineDistances();
-              scene.add(line);
-              strategicPathMeshes[t.drone_id] = line;
-            } else {
-              strategicPathMeshes[t.drone_id].geometry.dispose();
-              strategicPathMeshes[t.drone_id].geometry = geo;
-              strategicPathMeshes[t.drone_id].computeLineDistances();
-            }
-
-            // Immediately anchor destination ring right at the end of the planned trajectory
-            const col = uavColorPalette[t.drone_id] || (t.color ? parseInt(t.color.replace('#', '0x')) : 0x00e5ff);
-            if (!uavs[t.drone_id]) {
-              uavs[t.drone_id] = createQuadcopterMesh(col);
-              uavs[t.drone_id].id = t.drone_id;
-              scene.add(uavs[t.drone_id].mesh);
-            }
-            const u = uavs[t.drone_id];
-
-            const lastPt = (t.destination && t.destination.three_x !== undefined) ?
-              t.destination :
-              (t.points && t.points.length > 0 ? t.points[t.points.length - 1] : null);
-
-            if (lastPt && u.wpGroup) {
-              u.wpGroup.visible = true;
-              u.wpGroup.position.set(lastPt.three_x, 0, lastPt.three_z);
-              u.wpRing.position.y = lastPt.three_y;
-              if (u.wpInnerRing) u.wpInnerRing.position.y = lastPt.three_y;
-            }
-          });
-
-          // Update 3D Destination Landing Pads and Target Beacons
-          updateDestinationMarkers(data.trajectories);
+          if (req !== trajectoryRequest) return;
+          if (data.bands.length && bandsChanged(data.bands)) initAltitudeLayers(data.bands);
+          planByDrone = {};
+          data.per_drone.forEach(d => { planByDrone[d.drone_id] = d; });
+          renderPlanPanel(data);
+          data.trajectories.forEach(t => drawPlannedPath(t, data.planning));
         })
         .catch(err => console.warn('Strategic trajectories fetch error:', err));
+    }
+
+    // Planned path ribbon; drawn fainter while it is still an intermediate planner round.
+    function drawPlannedPath(t, preview) {
+      let line = strategicPathMeshes[t.drone_id];
+      if (t.points.length < 2) {
+        if (line) line.visible = false;
+        return;
+      }
+      const pts = t.points.map(p => new THREE.Vector3(p.three_x, p.three_y, p.three_z));
+      const geo = new THREE.BufferGeometry().setFromPoints(pts);
+      if (!line) {
+        line = new THREE.Line(geo, new THREE.LineDashedMaterial({
+          color: uavColorPalette[t.drone_id] || 0x38bdf8, dashSize: 4, gapSize: 2, transparent: true,
+        }));
+        scene.add(line);
+        strategicPathMeshes[t.drone_id] = line;
+      } else {
+        line.geometry.dispose();
+        line.geometry = geo;
+      }
+      line.computeLineDistances();
+      line.material.opacity = preview ? 0.45 : 0.85;
+      line.visible = true;
     }
 
     // --- Render Loop ---
@@ -1663,15 +1485,10 @@
       requestAnimationFrame(animate);
       controls.update();
 
-      // Rotate destination target rings gently
+      // Spin destination rings on each drone's wpGroup
       Object.values(uavs).forEach(u => {
         if (u.wpRing) u.wpRing.rotation.z += 0.02;
         if (u.wpInnerRing) u.wpInnerRing.rotation.z -= 0.02;
-      });
-      Object.values(destinationMeshes).forEach(g => {
-        if (g.userData && g.userData.reticle) {
-          g.userData.reticle.rotation.z += 0.025;
-        }
       });
 
       renderer.render(scene, camera);
@@ -1683,16 +1500,9 @@
       renderer.setSize(window.innerWidth, window.innerHeight);
     });
 
-    // Start
-    initAltitudeLayers();
-    applyAltitudeFilter();
-    fetch('/api/corridor_graph')
-      .then(res => res.json())
-      .then(data => handleCorridorTelemetry(data))
-      .catch(err => console.warn('[3D Visualizer] Initial corridor fetch error:', err));
-
+    // Start: the first telemetry tick fetches the plan (or the planner's progress).
+    initAltitudeLayers([]);
     connectTelemetryStream();
-    fetchStrategicTrajectories();
     animate();
   </script>
 </body>

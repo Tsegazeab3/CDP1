@@ -9,6 +9,13 @@ reference list at the bottom of this file.
 
 ---
 
+## Project identity
+
+**D-SkyMind — The project is SkyMind, an AI-powered autonomous drone traffic management and coordination platform for urban air mobility.** `ACCEPTED` (2026-11-05)
+- Six layers: traffic management, AI decision, swarm coordination, communication, digital twin simulation, physical demonstration. Strategic deconfliction is part of the traffic management and AI decision layers, not the whole project.
+- CDP II core: traffic management (incl. request→receipt pipeline), communication, onboard tactical coordination (ORCA), digital twin, indoor demonstration with 2–3 LiteWing drones. Stretch goals: congestion/weather prediction (AI decision layer), task allocation and formation (swarm layer) — chosen to avoid over-committing.
+- Report: `SkyMind_CDP1_Report_Draft_v4.docx` uses this framing; new swarm references verified: Gerkey & Matarić 2004 (IJRR 23(9):939–954), Choi, Brunet & How 2009 (T-RO 25(4):912–926), Oh, Park & Ahn 2015 (Automatica 53:424–440).
+
 ## Guiding principle
 
 **D0 — The project is a generic U-space framework, not a Crazyflie-specific system.** `ACCEPTED` (2026-11-04)
@@ -276,9 +283,76 @@ Goal: a drone sends a request → the server plans with any strategic algorithm 
   Plan quality was identical (same seeds). Timings on this laptop are noisy (SIPP at 40 drones took 43 s in the first run and 17 s here; background load ~4), so differences under ~2× are not meaningful. Corrected conclusion: on this CPU, SIPP and the sampling planners need the **same order of planning time** (2–27 s) for 10–40 drones; the earlier "crossover at ~35 drones" claim is withdrawn. A real server would compile once at start-up, so planning time is the fair figure. Reliable timing needs repeated runs on an otherwise idle machine or a GPU.
 - Caveats before concluding: 64 samples on CPU vs 1024 on GPU in [Zhang26]; 55 s horizon may be tight for D4ORM-D at 40 drones (missed goals, not collisions); one scenario type; 2 seeds. Next: GPU or ≥256 samples, longer horizon, random-vertiport scenario, more seeds (Step 5).
 
+### Flight deck update (2026-11-04)
+- `sim3d_server.py`: live conflict check uses the shared ellipsoid (same rule as the metrics, no planning margin); drones have a status (on pad / airborne / landed / no plan) from their plan; a notification is logged and streamed whenever an airborne drone changes altitude band (D3); `/api/strategic_trajectories` returns the full plan metrics, failed drones and bands; telemetry carries a `plan_id` so the page refreshes when a new plan is made.
+- `web3d/index.html`: bands drawn from the server (floor → 120 m ceiling) instead of fixed FL090/FL105; downwash-shaped separation ellipsoids instead of spheres; Strategic Plan panel (violations, goals, delay breakdown, energy, battery, bands, layer changes, planning time); Layer Notifications feed; D4ORM-D in the menu; algorithm labels and references corrected (D10).
+- Known: planning time shown in the deck includes JAX compilation (the server builds a new planner per plan); the server uses dt = 0.5 s, coarser than the benchmarks (0.25 s), so plan quality differs from the benchmark tables.
+
+### Flight deck "chaos" investigation (2026-11-04)
+Symptoms: drones drifting far from their plans, overshooting goals, hovering stuck near goals, a visible conflict not in the log. Causes found and fixed:
+1. **Drag not compensated** (`quadcopter_dynamics.py`): the simulated autopilot settled at v_cmd / (1 + drag·τ) ≈ 15.5 m/s for a 16 m/s plan, so drones fell up to 21 m behind schedule. The velocity loop now cancels measured drag, as real flight controllers do.
+2. **Frozen D4ORM-family states kept their velocity**: after arrival the rollout freezes position but not velocity (16 m/s at a fixed point). The tracker's feed-forward then pushed drones past the goal and held them where 16 m/s = 1.2 × distance (≈13 m away). Velocities of frozen samples are now zero.
+3. **Physics used one acceleration limit (5 m/s²) for all drones** while plans used class limits (SCOUT 6 m/s²) → ~10 m overshoot when braking. Physics now uses each drone's class limits; the UI slider scales them (5 m/s² = 1×) for stress tests.
+4. **Conflict log was sampled every 8th step**, so a 0.2 s conflict could be shown in red but never printed. Logging is now event-based: `CONFLICT START` / `CONFLICT END` (duration, closest distance), and finished conflicts are kept in `core.conflict_log`.
+
+Result (10-drone swap, UWB, deck settings): worst distance from the planned position SIPP 11.3 → 7.0 m, FCFS 13.8 → 8.4 m; mean 1.3–1.6 m; no drone stuck; SIPP/FCFS end exactly on their goals. D4ORM stays ~16 m worst because its low-budget paths are wavy. The one remaining live conflict (D4ORM-D, 0.2 s) matches the violation already in its plan.
+Notes: no B-splines are used anywhere. Plans are time-sampled waypoints (search planners: straight segments with accelerate–cruise–decelerate profiles; sampling planners: simulated double-integrator states); the deck tracks them by linear interpolation + velocity feed-forward and only *draws* them as Catmull-Rom curves (display only, can bulge at sharp corners).
+
+**D17 — Sampling planners run until the plan is valid.** `ACCEPTED – implemented` (2026-11-04)
+- D4ORM, D4ORM-D, MPPI and CEM iterate in warm-started rounds of `ROUND_ITERATIONS = 5` and stop as soon as the plan is **valid by the shared rules** (0 separation violations incl. between samples, every drone at its goal), or at `max_iterations` (default 50) or `time_budget_s`. `StrategicPlanResult` reports `valid`, `iterations`, `stop_reason`.
+- The planners' own collision check is now **swept** (closest approach during each step, from the drones' velocities), so "valid" means the same to planner and metrics.
+- Flight deck: up to 50 iterations or 20 s per plan (`STRATEGIC_TIME_BUDGET_S`); panel shows iterations and why it stopped. GPU benchmark: `--iters` is a maximum, new `--time-budget`; CSV columns `valid`, `iterations`, `stop_reason`.
+- Laptop CPU, 64 samples × 20 steps, 10-drone swap, 60 s budget, 2 seeds: 12/16 runs end valid. D4ORM-D valid in 2–3 iterations (6–8 s) for UWB and RTK-GPS; CEM in 1 (2.5–3 s); D4ORM in 1–4 except one UWB seed (budget hit, 6/10 at goal); MPPI valid for RTK-GPS in 3, not for UWB within 60 s. When valid, D4ORM's paths are near-direct (0.3–0.4 s delay/drone).
+- Evidence: D4ORM is an anytime algorithm that stops at the first successful solution or keeps refining until a budget [Zhang26, Sec. III-D, Alg. 2]; the paper runs up to ~40–50 iterations of ~100 steps with 1024 samples (Fig. 3, 5, 15).
+
+**D18 — Drones are registered real models, loaded from the registration dataset.** `ACCEPTED – implemented` (2026-11-06)
+- `uav_deconfliction/drone_models.py` loads `pre-flight_registration/drone_specs_dataset.json` (14 models from manufacturer datasheets) and replaces the placeholder SCOUT/COURIER/HEAVY_LIFT tables in `strategic_optimizer.py` and `airspace.py`. A drone is looked up by model id. Class names still work and resolve to the reference model the dataset names: MICRO → Crazyflie 2.1, SCOUT → DJI Mavic 3 Enterprise, COURIER → DJI Matrice 350 RTK, HEAVY_LIFT → Freefly Alta X.
+- Planners needed no algorithm change: all of them already turn the lookups into per-drone arrays. Check (12 outdoor models, RTK-GPS, 55 s horizon): all 8 planners plan 12/12 drones to their goal within each model's speed and climb limits; 0 violations except Straight-Line (7).
+- Used per drone: max speed, max acceleration, radius (separation, frontal area), empty mass and rotors (downwash, hover power), battery (battery check), climb/descent. Planners have one vertical limit for both directions, so they get min(climb, descent). Not used yet: MTOW, wind resistance, rated endurance, per-drone sensor profile (the sensor stays fleet-wide), payload (supported through `payloads_kg`, not set by the deck).
+- Flight deck: fleet = one of each of the 12 outdoor models; MICRO models are left out of the 320 m outdoor arena. Physics and tracker now use each model's vertical limit instead of a global 3 m/s.
+- Hover power is now calibrated to the datasheets: battery Wh / rated hover endurance at empty mass, scaled with payload by momentum theory (thrust^1.5). Momentum theory alone (`POWER_EFFICIENCY` 0.70) had predicted 1.4–6.3× (median 2.2×) longer hover than rated, so energy was underestimated and the battery check never failed.
+- The plan tracker is its own module (`plan_tracker.py`); its look-ahead is the autopilot lag τ (Motor Lag slider), not a fixed 0.35 s.
+- Finding that led to D19 — plans were not flyable: they used each drone's full acceleration while the simulated autopilot spent part of it on drag (linear 0.08 /s, same for every drone), and the JAX rollouts froze a drone at its goal at any speed (`stop_velocity = inf`). Deviation from plan (12 models, UWB, 2–3 layouts): SIPP worst 30–41 m, D4ORM 42–45 m; drones still up to 25–62 m from their pad when the flight ended. Live conflicts 0. Tried and rejected because they are tuned constants: planning with 70 % of acceleration (SIPP worst → 8–12 m); arrival only when v ≤ √(2·a_max·d) (D4ORM worst → 8–10 m, but at 64 samples only 8–9/12 drones reached their goal in 200 iterations).
+
+**D19 — Planners compute what the airframe can fly: shared drag model and an arrival autopilot.** `ACCEPTED – implemented` (2026-11-06)
+- One drag model for planners, simulator and energy: quadratic, per model, drag deceleration = k·|v|·v with k = a_max / v_max² (`drone_models.drag_accel_coeff`). The registered top speed is taken as drag-limited (there drag uses the whole registered acceleration); for a software-capped top speed real drag is lower, so this errs on the safe side. Example: DJI Mavic 3E, 5.5 N at 21 m/s, close to a tilt-based estimate (~5 N at 30°). The energy model's placeholder drag (Cd = 1, frontal area 0.3·π·r²) was dropped: at top speed it gave 3–13× each drone's whole acceleration, so no drone could reach its registered speed.
+- JAX planners (D4ORM, D4ORM-D, MPPI, CEM): the rollout drone has thrust ≤ a_max minus drag, so the acceleration left at each speed is computed. An arrival autopilot replaces the sampled control once |v| ≥ √(2·a_max·d) and flies the braking curve to the goal, as a real autopilot does at a waypoint; a drone is frozen at its goal only below √(2·a_max·stop_distance). The samplers no longer have to discover braking.
+- Search planners (SIPP, SIPP-3D, FCFS): each rest-to-rest edge accelerates with what drag leaves at its peak speed and brakes with a_max; the peak speed that minimises the edge time is chosen (no drag → the old trapezoid).
+- Metrics use the same model: ideal transit time is the closed-form full-thrust time with drag (still a lower bound, so delays stay ≥ 0); the acceleration check is on thrust = net acceleration + drag. Departure = last sample still exactly on the pad (a slow start no longer counts as ground delay).
+- Simulator: each drone gets its own quadratic drag (`step_uav(drag_k=…)`); the tracker's look-ahead is the autopilot lag τ.
+- Results (12 models, UWB, layouts 7 and 11): SIPP worst deviation from plan 30–41 → 7.3–7.5 m, mean 2.4–2.5 m, drones end on their pads, 0 live conflicts. D4ORM: valid plan in 1 iteration (2–3 s) instead of 146–200 (2–2.5 min); worst deviation 42–45 → 19–25 m. All 8 planners: 0 violations (Straight-Line 4), 12/12 at goal, 0 s acceleration-limit breaches. Test scenario window lengthened 24 → 32 s: with drag the fastest 200 m trip at 15 m/s, 4 m/s² takes 22.3 s (17.1 s without), plus detours.
+- Open: D4ORM/MPPI/CEM plans cruise at ~98 % of top speed, where drag leaves almost no acceleration; the simulator's wind and gusts (unknown to the planner) then hold the drone ~1 m/s slower, it falls ~12 m behind, and the tracker's catch-up overshoots the pad by ~22 m. SIPP's speed choice keeps headroom and does not show this. Candidate fix: give the planners the wind forecast so drag is computed on airspeed (wind-aware planning).
+- Evidence: manufacturer datasheets compiled in `drone_specs_dataset.py`; D7 (per-drone limits), D14 (registration fields).
+
+### GPU sanity run (2026-11-04, `colab_gpu_results.csv`)
+Colab GPU (`cuda:0`), RTK-GPS, 10-drone swap, laptop budget (64 samples × 20 steps × 5 iterations). Plan quality matches the CPU runs (D4ORM 0 violations, 10/10, 0.4 s delay/drone; D4ORM-D 0 violations, 10/10, 9–10 s; SIPP 0, 10/10, 1.8 s). Planning time: D4ORM / D4ORM-D 0.18–0.24 s on GPU vs ~2–2.5 s on the laptop CPU (≈10–14× faster), now faster than SIPP (1.76 s, CPU-bound). JIT compile ≈ 4 s, paid once at server start-up. Next: paper-like budget (1024 × 100) at 10/20/40 drones and the random-destination scenario.
+
 ### Step 3 — New planners
-- [ ] FCFS on 4D intents with delay / reroute / layer-change options, ground waiting preferred (D8, D12)
-- [ ] Any-angle 3D SIPP (D6)
+- [x] FCFS on 4D intents (`method="fcfs"`, D8, D12): approved flights become 4D boxes (2 s pieces, padded by each drone's own separation zone and ±1 s); requests approved in arrival order and never changed; options tried: direct, sideways reroutes (±20/40/60 m), layer change through the midpoint, each with increasing ground delay; earliest conflict-free arrival wins; no mid-air waiting; drones that don't fit stay on the pad (`failed_agents`).
+- [x] Any-angle 3D SIPP (`method="sipp-3d"`, D6): waypoint lattice 40 m apart at every band centre; straight segments at any angle to lattice nodes within 120 m or directly to the goal; same safe-interval A*, limits, swept-ellipsoid check, ground-wait preference and failure reporting as SIPP.
+- [x] Corridor SIPP connected to the shared metrics (`method="corridor"`, D5): adapter builds the corridor network from the scenario, runs `strategic_planner.SIPPPlanner` unchanged (own time-buffer rule), converts its mission plans into trajectories. Supports the antipodal-circle scenario only; the flight deck falls back to SIPP in random-mission mode and shows the method actually used.
+- All three selectable in the flight deck. 52 tests pass.
+
+**Step 3 results (2026-11-04)** — antipodal swap, one run each (search planners are deterministic), 55 s horizon:
+
+| Sensor, drones | SIPP | SIPP-3D | FCFS | Corridor SIPP |
+|---|---|---|---|---|
+| UWB, 10 | 0 viol · 10/10 · 1.2 s delay/drone | 0 · 10/10 · 1.3 s | 0 · 10/10 · 3.7 s | 2 · 9/10 · 9.7 s |
+| UWB, 20 | 0 · 20/20 · 2.2 s | 0 · 20/20 · 2.2 s | 0 · 17/20 · 5.9 s | 24 · 9/20 |
+| RTK-GPS, 10 | 0 · 10/10 · 1.8 s | 0 · 10/10 · 1.9 s | 0 · 10/10 · 5.3 s | 7 · 9/10 |
+| RTK-GPS, 20 | 0 · 20/20 · 2.3 s | 0 · 20/20 · 2.5 s | 0 · 15/20 · 6.9 s | 35 · 9/20 |
+| STD-GPS, 10 | 0 · 10/10 · 4.2 s | — | 0 · 6/10 · 6.3 s | 148 · 9/10 |
+| STD-GPS, 20 | 0 · 17/20 · 5.7 s | — | 0 · 7/20 · 5.1 s | 569 · 12/20 |
+
+(violations · goals reached · mean delay per arrived drone)
+- **FCFS**: always safe and 2–4× faster to compute than SIPP, but 2–4× more delay, and with large bubbles or dense traffic many requests don't fit in the horizon — the coarse intent boxes are conservative, as reported for 4D-volume pre-departure deconfliction (NASA, [ATRDS26]).
+- **SIPP-3D**: as safe as SIPP; about the same delay, uses altitude more (up to 14 layer changes vs 2), ~2× compute. In the all-cross-the-centre scenario the small detour graph already contains good routes and every extra waypoint costs a stop (rest-to-rest edges); free routing should matter more in the random-vertiport scenario (Step 5).
+- **Corridor SIPP violates the shared separation rule** — real weaknesses, not adapter errors (checked pair by pair):
+  1. Its rule treats ≥ 12 m vertical gap as separated and layers are 15 m apart, but the thrust-based rule needs ~14–22 m below heavier drones (D1): crossings at the hub on 105/120 m come too close.
+  2. Landing pads are not reserved: in the swap a drone lands on another's pad while that drone is still climbing out.
+  3. 5 s time buffers push departures so late that some drones miss the horizon; constant speed per leg breaks acceleration limits.
+  This supports D5 (free routing primary, corridors as a comparison concept) and shows corridor layer spacing must follow the vertical separation (D2).
+- Metrics fixes found on the way: delays are now summed over arrived drones only (`not_reached` reported separately); departure time no longer shows one sample of fake ground delay for immediate take-offs.
 
 ### Step 4 — Request / receipt pipeline (D13, D14)
 - [ ] Drone registry: one-time registration records, looked up by drone_id

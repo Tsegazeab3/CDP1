@@ -131,10 +131,20 @@ class QuadcopterPhysicsSimulator:
         v_cmd: Tuple[float, float, float],
         dt: float,
         wind: Tuple[float, float, float],
+        max_accel: Optional[float] = None,
+        max_climb: Optional[float] = None,
+        drag_k: Optional[float] = None,
     ) -> None:
         """
         Integrates non-ideal physical multirotor equations of motion over timestep dt.
+
+        max_accel and max_climb override the simulator-wide limits for this
+        drone (its registered model limits). drag_k (1/m) gives the drone its
+        own quadratic drag, k |v_air| v_air, the same model the planners use;
+        without it the simulator-wide linear drag applies.
         """
+        accel_limit = self.max_accel if max_accel is None else float(max_accel)
+        climb_limit = self.max_climb_rate if max_climb is None else float(max_climb)
         uav.vx_cmd, uav.vy_cmd, uav.vz_cmd = v_cmd
 
         # Relative airspeed (ground velocity minus wind)
@@ -144,24 +154,34 @@ class QuadcopterPhysicsSimulator:
 
         # Desired acceleration demanded by autopilot to track commanded velocity
         # First-order motor/controller response: a_des = (v_cmd - v_act) / tau
-        des_ax = (uav.vx_cmd - uav.vx) / self.tau
-        des_ay = (uav.vy_cmd - uav.vy) / self.tau
-        des_az = (uav.vz_cmd - uav.vz) / (self.tau * 0.8)
-
         # Aerodynamic drag opposing velocity
-        drag_ax = -self.drag_coeff * airspeed_x
-        drag_ay = -self.drag_coeff * airspeed_y
-        drag_az = -self.drag_coeff * 0.5 * airspeed_z
+        if drag_k is None:
+            drag_ax = -self.drag_coeff * airspeed_x
+            drag_ay = -self.drag_coeff * airspeed_y
+            drag_az = -self.drag_coeff * 0.5 * airspeed_z
+        else:
+            air = math.sqrt(airspeed_x**2 + airspeed_y**2 + airspeed_z**2)
+            drag_ax = -drag_k * air * airspeed_x
+            drag_ay = -drag_k * air * airspeed_y
+            drag_az = -drag_k * air * airspeed_z
+
+        # The autopilot's velocity loop also cancels the drag it can measure
+        # (feed-forward / integral action, as real flight controllers do);
+        # otherwise the drone settles at v_cmd / (1 + drag * tau) and falls
+        # ever further behind its strategic plan.
+        des_ax = (uav.vx_cmd - uav.vx) / self.tau - drag_ax
+        des_ay = (uav.vy_cmd - uav.vy) / self.tau - drag_ay
+        des_az = (uav.vz_cmd - uav.vz) / (self.tau * 0.8) - drag_az
 
         # Apply motor thrust saturation / acceleration limits
         horizontal_accel = math.hypot(des_ax, des_ay)
-        if horizontal_accel > self.max_accel:
-            scale = self.max_accel / horizontal_accel
+        if horizontal_accel > accel_limit:
+            scale = accel_limit / horizontal_accel
             des_ax *= scale
             des_ay *= scale
 
         # Vertical climb/descent acceleration limit
-        des_az = max(-self.max_accel, min(self.max_accel, des_az))
+        des_az = max(-accel_limit, min(accel_limit, des_az))
 
         # Net physical acceleration = thrust acceleration + aero drag + wind drift
         uav.ax = des_ax + drag_ax
@@ -174,7 +194,7 @@ class QuadcopterPhysicsSimulator:
         uav.vz += uav.az * dt
 
         # Bound vertical climb rate
-        uav.vz = max(-self.max_climb_rate, min(self.max_climb_rate, uav.vz))
+        uav.vz = max(-climb_limit, min(climb_limit, uav.vz))
 
         # Position integration
         uav.x += uav.vx * dt

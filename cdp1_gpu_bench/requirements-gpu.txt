@@ -1,0 +1,5 @@
+# Planning code only (no 3D flight deck).
+numpy>=1.24
+flax>=0.8
+# JAX with NVIDIA CUDA 12 support; for CPU-only machines use plain `jax` instead.
+jax[cuda12]>=0.4.26
