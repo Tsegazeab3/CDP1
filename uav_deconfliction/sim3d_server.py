@@ -202,6 +202,7 @@ class Simulation3DCore:
 
         # Simulation Loop Control & Thread Synchronization (Reentrant Lock to prevent self-deadlock)
         self.paused = True   # drones only fly after the user presses Move
+        self.auto_mode = False  # Auto: on arrival, draw new destinations, plan and fly again
         self.sim_time = 0.0
         self.step_count = 0
         self.lock = threading.RLock()
@@ -262,8 +263,12 @@ class Simulation3DCore:
     # -------------------------------------------------------------------------
     # Fleet Layout & Background Strategic Planning
     # -------------------------------------------------------------------------
-    def _new_fleet_layout(self, seed: Optional[int] = None) -> None:
-        """Fixed departure pads on the circle; each drone gets a different random destination pad."""
+    def _new_fleet_layout(self, seed: Optional[int] = None, from_current_goals: bool = False) -> None:
+        """Each drone departs from a pad on the circle and gets a different random destination pad.
+
+        By default drone i departs from its home pad i. With from_current_goals=True
+        (Auto mode) each drone departs from the pad it just landed on, so missions chain.
+        """
         n = len(FLEET_MODELS)
         rng = np.random.default_rng(seed)
         # Derangement: nobody is sent to its own pad. A zero-length mission never
@@ -271,13 +276,18 @@ class Simulation3DCore:
         perm = rng.permutation(n)
         while np.any(perm == np.arange(n)):
             perm = rng.permutation(n)
+        start_pad = getattr(self, "goal_pad", None) if from_current_goals else None
+        if start_pad is None:
+            start_pad = np.arange(n)
+        # start_pad is a permutation, so start_pad[perm[i]] != start_pad[i].
+        self.start_pad, self.goal_pad = start_pad, start_pad[perm]
         angles = np.arange(n) * 2.0 * math.pi / n
         pads = VERTIPORT_RADIUS_M * np.stack([np.cos(angles), np.sin(angles)], axis=1)
         alts = np.where(np.arange(n) % 2 == 0, 90.0, 105.0)  # alternate flight levels
         self.starts = np.zeros((n, 6))
         self.goals = np.zeros((n, 6))
-        self.starts[:, :2], self.starts[:, 2] = pads, -alts
-        self.goals[:, :2], self.goals[:, 2] = pads[perm], -alts
+        self.starts[:, :2], self.starts[:, 2] = pads[self.start_pad], -alts
+        self.goals[:, :2], self.goals[:, 2] = pads[self.goal_pad], -alts
         self.uav_models = {f"UAV-{i + 1:02d}": model for i, model in enumerate(FLEET_MODELS)}
 
     def _reset_fleet_to_starts(self) -> None:
@@ -298,7 +308,22 @@ class Simulation3DCore:
                 dest_x=gx, dest_y=gy, dest_z=gz, wp_index=0,
             )
 
-    def start_planning(self, new_goals: bool, seed: Optional[int] = None) -> bool:
+    def set_auto(self, enabled: bool) -> bool:
+        """Auto mode: when the fleet arrives, draw new destinations, plan and fly again.
+
+        Turning it on also gets things moving right away: a ready plan starts flying,
+        and a completed mission immediately chains into new destinations.
+        """
+        with self.lock:
+            self.auto_mode = enabled
+            if enabled and not self.planning and self.strategic_plan_result is not None:
+                if self.sim_time >= self._flight_end_time():
+                    self.start_planning(new_goals=True, chain=True)
+                else:
+                    self.paused = False
+            return self.auto_mode
+
+    def start_planning(self, new_goals: bool, seed: Optional[int] = None, chain: bool = False) -> bool:
         """Pauses the fleet on its pads and plans in a background thread.
 
         new_goals=True draws new random destinations; False re-plans the current
@@ -310,7 +335,7 @@ class Simulation3DCore:
                 return False
             seed = seed if seed is not None else int(time.time() * 1000) % 1_000_000
             if new_goals:
-                self._new_fleet_layout(seed)
+                self._new_fleet_layout(seed, from_current_goals=chain)
             self.planning = True
             self.paused = True
             self._reset_fleet_to_starts()
@@ -359,6 +384,8 @@ class Simulation3DCore:
             self._apply_plan(result)
             self.planning = False
             self.plan_progress = None
+            if self.auto_mode:
+                self.paused = False  # Auto: fly the new plan straight away
         print(f"[PLAN] {method.upper()} done in {time.perf_counter() - t0:.1f} s | valid={result.valid} "
               f"({result.stop_reason}) | violations={result.conflict_count}")
 
@@ -471,8 +498,12 @@ class Simulation3DCore:
 
             # Mission complete: stop until the user presses Move or New Destinations.
             if self.sim_time >= self._flight_end_time():
-                print(f"[ACTION LOG] ✅ Mission complete at t={self.sim_time:.1f}s. Paused.")
                 self.paused = True
+                if self.auto_mode:
+                    print(f"[ACTION LOG] ✅ Mission complete at t={self.sim_time:.1f}s. Auto: new destinations.")
+                    self.start_planning(new_goals=True, chain=True)
+                else:
+                    print(f"[ACTION LOG] ✅ Mission complete at t={self.sim_time:.1f}s. Paused.")
                 return self._telemetry()
 
             self.sim_time += dt
@@ -747,6 +778,13 @@ def new_destinations():
     return jsonify({"success": True})
 
 
+@app.route("/api/auto", methods=["POST"])
+def auto():
+    """Toggles Auto mode (repeat New Destinations + Move every time the fleet arrives)."""
+    data = request.get_json(silent=True) or {}
+    return jsonify({"auto": core.set_auto(bool(data.get("auto", not core.auto_mode)))})
+
+
 @app.route("/api/pause", methods=["POST"])
 def pause():
     """Pause / Move. Move is refused (stays paused) until a plan is ready."""
@@ -884,6 +922,7 @@ def background_physics_loop():
                     "events": list(core.events)[-8:],
                     "plan_id": core.plan_id,
                     "paused": core.paused,
+                    "auto": core.auto_mode,
                     "planning": core.planning,
                     "progress": core.plan_progress,
                     "sim_time": round(core.sim_time, 1),

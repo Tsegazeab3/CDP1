@@ -270,6 +270,7 @@ class HeterogeneousUAVAirspace3D(HolonomicEnvironment):
         lock_altitude: bool = False,
         energy_model: Optional[dict] = None,
         agent_drag_coeffs: Optional[np.ndarray] = None,
+        vertical_control_scale: Optional[float] = None,
     ):
         """Initializes the multi-UAV holonomic airspace.
 
@@ -296,6 +297,8 @@ class HeterogeneousUAVAirspace3D(HolonomicEnvironment):
                 original D4ORM reward (ablation).
             agent_drag_coeffs: Per-drone quadratic drag k (1/m), drag
                 deceleration = k |v| v (D19); default no drag.
+            vertical_control_scale: Vertical control authority relative to
+                horizontal; default VERTICAL_CONTROL_SCALE (ablation knob).
         """
         self.num_agents = starts.shape[0]
         self._custom_starts = starts
@@ -317,7 +320,9 @@ class HeterogeneousUAVAirspace3D(HolonomicEnvironment):
             jnp.all(jnp.abs(starts[:, 2] - goals[:, 2]) < 1e-3)
         )
         self.airspace_config = airspace_config or airspace.AirspaceConfig()
-        self.vertical_control_scale = VERTICAL_CONTROL_SCALE
+        self.vertical_control_scale = (
+            VERTICAL_CONTROL_SCALE if vertical_control_scale is None else vertical_control_scale
+        )
 
         n = self.num_agents
         self._vmax = jnp.asarray(
@@ -581,6 +586,7 @@ class StrategicTrajectoryOptimizer:
         warm_timing: bool = False,
         until_valid: bool = True,
         time_budget_s: Optional[float] = None,
+        vertical_control_scale: Optional[float] = None,
     ):
         """Initializes the Strategic Trajectory Optimizer.
 
@@ -607,6 +613,8 @@ class StrategicTrajectoryOptimizer:
                 until the plan is valid by the shared rules, up to
                 max_iterations or time_budget_s (D17). False = one round only.
             time_budget_s: Wall-clock limit for the JAX planners; None = no limit.
+            vertical_control_scale: Vertical control authority of the JAX
+                planners; default VERTICAL_CONTROL_SCALE (ablation knob).
         """
         base_profile = SENSOR_PROFILES.get(sensor_profile_id, SENSOR_PROFILES["UWB"])
         if separation_radius_m is not None:
@@ -630,6 +638,7 @@ class StrategicTrajectoryOptimizer:
         self.warm_timing = warm_timing
         self.until_valid = until_valid
         self.time_budget_s = time_budget_s
+        self.vertical_control_scale = vertical_control_scale
         self.last_valid: Optional[bool] = None
         self.last_iterations: Optional[int] = None
         self.last_stop_reason: Optional[str] = None
@@ -839,6 +848,7 @@ class StrategicTrajectoryOptimizer:
             lock_altitude=self.lock_altitude,
             energy_model=self._energy_model(),
             agent_drag_coeffs=agent_drags,
+            vertical_control_scale=self.vertical_control_scale,
         )
 
         planner_cfg = core.PlannerConfig(

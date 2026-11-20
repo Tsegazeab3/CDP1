@@ -14,7 +14,7 @@ reference list at the bottom of this file.
 **D-SkyMind — The project is SkyMind, an AI-powered autonomous drone traffic management and coordination platform for urban air mobility.** `ACCEPTED` (2026-11-05)
 - Six layers: traffic management, AI decision, swarm coordination, communication, digital twin simulation, physical demonstration. Strategic deconfliction is part of the traffic management and AI decision layers, not the whole project.
 - CDP II core: traffic management (incl. request→receipt pipeline), communication, onboard tactical coordination (ORCA), digital twin, indoor demonstration with 2–3 LiteWing drones. Stretch goals: congestion/weather prediction (AI decision layer), task allocation and formation (swarm layer) — chosen to avoid over-committing.
-- Report: `SkyMind_CDP1_Report_Draft_v4.docx` uses this framing; new swarm references verified: Gerkey & Matarić 2004 (IJRR 23(9):939–954), Choi, Brunet & How 2009 (T-RO 25(4):912–926), Oh, Park & Ahn 2015 (Automatica 53:424–440).
+- Report: `docs/report/SkyMind_CDP1_Report_Draft_v4.docx` uses this framing; new swarm references verified: Gerkey & Matarić 2004 (IJRR 23(9):939–954), Choi, Brunet & How 2009 (T-RO 25(4):912–926), Oh, Park & Ahn 2015 (Automatica 53:424–440).
 
 ## Guiding principle
 
@@ -324,6 +324,17 @@ Notes: no B-splines are used anywhere. Plans are time-sampled waypoints (search 
 - Open: D4ORM/MPPI/CEM plans cruise at ~98 % of top speed, where drag leaves almost no acceleration; the simulator's wind and gusts (unknown to the planner) then hold the drone ~1 m/s slower, it falls ~12 m behind, and the tracker's catch-up overshoots the pad by ~22 m. SIPP's speed choice keeps headroom and does not show this. Candidate fix: give the planners the wind forecast so drag is computed on airspeed (wind-aware planning).
 - Evidence: manufacturer datasheets compiled in `drone_specs_dataset.py`; D7 (per-drone limits), D14 (registration fields).
 
+**D20 — Ablation study design: situation map with Pareto fronts, run on Kaggle.** `ACCEPTED – implemented, awaiting run` (2026-11-09)
+- Purpose: find which planner suits which situation, with no single overall winner. Code is in `kaggle_ablation/` and runs on a Kaggle GPU (private kernel and dataset), not on the laptop.
+- Factors: traffic pattern (antipodal `swap`, `circle_random`, new `urban`) × sensor (UWB / RTK-GPS / STD-GPS) × fleet size (10/20/30/40 on a 160 m radius) × sample budget.
+- New `urban` scenario: start and goal points spread over a 320 m × 320 m area with a minimum spacing of 2·R_safe + 5 m. Each drone's start and goal altitudes differ (45–105 m), so every drone must change band (D2/D3).
+- `circle_random` fixed: goals are a random derangement of the circle points. The old `gpu_benchmark.py --scenario random` could give two drones the same goal (0 m apart), which forces violations no planner can avoid.
+- Planners: straight, SIPP, SIPP-3D, FCFS, D4ORM, D4ORM-D, MPPI, CEM. Corridor is excluded because it only supports the swap scenario with an even drone count (D5 comparison deferred).
+- Two-stage grid. **A** situation map at 256 samples, 5 seeds (search planners run once on `swap`, since that scenario is the same for every seed). **B** 64/256/1024 samples on swap and urban × N = 20, 40, RTK-GPS, 3 seeds. **C** D4ORM component ablation on D4ORM and D4ORM-D (N = 20, RTK-GPS, 5 seeds): energy/hover reward off, no iterative deformation (1 iteration, `until_valid=False`), vertical control scale 1.0 vs 0.3, 100 denoising steps vs 20. **D** equal wall-clock budget of 2/5/10 s for the JAX planners (N = 30, 3 seeds).
+- Winner rule: a Pareto front for each situation over violations ↓, goals reached ↑, delay per arrived drone ↓ and warm plan time ↓. Compile time is reported separately (D12 timing correction).
+- Code change: `StrategicTrajectoryOptimizer(vertical_control_scale=…)` makes `VERTICAL_CONTROL_SCALE` settable for stage C. The default is unchanged.
+- Budget: 10.5 h safety cutoff on Kaggle (hard limit 12 h; expected ~3–5 h); a re-push resumes from fetched results. JAX planners run on the GPU while the search planners run in parallel on the CPU. Rows are written after each run, so a stopped run keeps partial results.
+
 ### GPU sanity run (2026-11-04, `colab_gpu_results.csv`)
 Colab GPU (`cuda:0`), RTK-GPS, 10-drone swap, laptop budget (64 samples × 20 steps × 5 iterations). Plan quality matches the CPU runs (D4ORM 0 violations, 10/10, 0.4 s delay/drone; D4ORM-D 0 violations, 10/10, 9–10 s; SIPP 0, 10/10, 1.8 s). Planning time: D4ORM / D4ORM-D 0.18–0.24 s on GPU vs ~2–2.5 s on the laptop CPU (≈10–14× faster), now faster than SIPP (1.76 s, CPU-bound). JIT compile ≈ 4 s, paid once at server start-up. Next: paper-like budget (1024 × 100) at 10/20/40 drones and the random-destination scenario.
 
@@ -368,6 +379,29 @@ Colab GPU (`cuda:0`), RTK-GPS, 10-drone swap, laptop budget (64 samples × 20 st
 - [ ] Compare: FCFS vs SIPP vs MPPI/CEM vs D4ORM vs D4ORM-D (D8, D9)
 
 Not in Phase 1: tactical avoidance, hardware (LiteWing + Crazyflie high-level commander), priority/fairness (D11), activation check and re-filing on deviation.
+
+---
+
+## Demo hardware (LiteWing, CDP II)
+
+**D21 — LiteWing v2.7: replace the MPU-6050 with a BMI088.** `ACCEPTED – board designed, not built` (2026-11-12)
+- Reason: the MPU-6050 is end-of-life and was quoted at about $21 per chip by JLCPCB (7 boards, 2026-11-12); the BMI088 is the Crazyflie 2.1's IMU and the firmware's `sensors.c` already has a slot for it.
+- Wiring follows the I²C connection diagram in [BMI088-DS] §7.3 (PS and CSB1 to VDDIO, CSB2 unconnected, SDO1/SDO2 to GND → addresses 0x18/0x68, 100 nF on VDD and VDDIO). Gyro interrupt INT3 → IO12, accelerometer interrupt INT1 → IO14. No copper on the top layer under the sensor ([BMI088-DS] §8.2, [Bosch-HSMI]).
+- Files: `LiteWing/hardware/LiteWingV2.7/`. KiCad DRC shows the same 15 violations as v2.6.C and 0 unconnected items.
+- Open: BMI088 driver must be ported into the ESP-Drone firmware; axis mapping and filter settings to be set on the first prototype.
+
+**D22 — UWB positioning: DWM1000 tag as a separate add-on board on headers J3/J4.** `ACCEPTED – board designed, not built` (2026-11-12)
+- Reason: the stock LiteWing has only optical flow + ToF (relative position, drifts); the strategic plan needs absolute position. A separate board keeps the main board unchanged and puts the antenna in free air.
+- Circuit follows the Loco deck Rev D [Bitcraze-Deck] with its own 3.3 V regulator from VBUS. The module has its own SPI bus: CLK IO15, MISO IO16, MOSI IO17, CS IO18, IRQ IO19, RST IO13. Land pattern, antenna keep-out, open-drain reset and IRQ pull-down checked against [DWM3000-DS], which states pin and pitch compatibility with the DWM1000 (the DWM1000 sheet itself could not be downloaded).
+- Files: `LiteWing/hardware/LiteWing_UWB_Tag/` (22.1 × 43.5 mm, order at 0.8 mm thickness; about 4 g estimated with module and sockets). ERC, DRC and schematic parity: 0 issues.
+- Open: DW1000 driver and TDoA tag code must be ported into the firmware; mechanical fit over the main board to be checked.
+
+**D23 — UWB anchors: build our own, compatible with the Bitcraze Loco node firmware.** `ACCEPTED – board designed, not built` (2026-11-12)
+- Reason: 8 anchors bought from Bitcraze cost about $1,440 ($180 each, store price 2026-11-12); parts for a self-built anchor are estimated at $35–45 each.
+- Redrawn from the Loco node Rev E schematic [Bitcraze-Node] (CC-BY-NC-SA 4.0: non-commercial, share alike). Same STM32F072 and same pin assignment, so `lps-node-firmware` can be used. Differences: USB-C power only, SPX3819 regulator, no barrel jack, no EXT/UART headers, no LPS25H pressure sensor.
+- Consequence of leaving out the pressure sensor: the stock firmware fails its self-test and blocks start-up (`src/main.c`, "One or more self-tests failed, blocking startup!"), so the firmware has to be built with that check removed.
+- Files: `LiteWing/hardware/LiteWing_UWB_Anchor/` (24 × 54.3 mm board, antenna overhangs the top edge). ERC, DRC and schematic parity: 0 issues.
+- Open: DWM1000 stock (LCSC C95238 showed 0); choose EEPROM (24LC64, SOT-23-5, address 0x50) and yellow LED parts at order time; order 2–3 prototypes before the full set; TDoA mode needed for 6 drones.
 
 ---
 
@@ -439,3 +473,10 @@ Not in Phase 1: tactical avoidance, hardware (LiteWing + Crazyflie high-level co
 - **[EU-2021/664]** Commission Implementing Regulation (EU) 2021/664 on a regulatory framework for the U-space, Art. 6 and Annex IV. https://eur-lex.europa.eu/eli/reg_impl/2021/664/oj/eng
 - **[GCAA-News]** "Drone use in UAE restricted to residents with valid permits," *The National*, Jan. 2025. https://www.thenationalnews.com/news/uae/2025/01/09/drone-restrictions-permits-gcaa/
 - **[Mondaq-GCAA]** "UAE GCAA Issues New Regulation on Unmanned Aircraft Systems" (CAR Part IV summary). https://www.mondaq.com/uk/aviation/534062/uae-gcaa-issues-new-regulation-on-unmanned-aircraft-systems
+
+### Demo hardware datasheets and reference designs
+- **[BMI088-DS]** Bosch Sensortec, "BMI088 Data sheet," BST-BMI088-DS001, rev. 1.9, Jan. 2024. https://www.bosch-sensortec.com/media/boschsensortec/downloads/datasheets/bst-bmi088-ds001.pdf
+- **[Bosch-HSMI]** Bosch Sensortec, "Inertial Measurement Units: Handling, Soldering and Mounting Instructions," BST-MIS-HS001, rev. 1.7 (written for the BMI2xy/3xy/4xy families; used as general guidance). https://www.bosch-sensortec.com/media/boschsensortec/downloads/handling_soldering_mounting_instructions/bst-mis-hs000.pdf
+- **[DWM3000-DS]** Qorvo, "DWM3000 Data Sheet," Rev. B, May 2021 (pin and pitch compatible with the DWM1000). https://farnell.com/datasheets/4509027.pdf
+- **[Bitcraze-Deck]** Bitcraze AB, "Crazyflie 2.0 DWM1000 deck" schematic, Rev. D, 2016, CC-BY 4.0. https://www.bitcraze.io/documentation/hardware/loco_deck/loco_deck_revd.pdf
+- **[Bitcraze-Node]** Bitcraze AB, "DWM1000 Node" schematic, Rev. E, 2018, CC-BY-NC-SA 4.0. https://www.bitcraze.io/documentation/hardware/loco_node/loco_node_reve.pdf ; firmware: https://github.com/bitcraze/lps-node-firmware

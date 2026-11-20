@@ -319,6 +319,7 @@
     <div class="btn-group">
       <button class="hud-btn" id="btn-new-dest" onclick="newDestinations()">New Destinations</button>
       <button class="hud-btn" id="btn-move" onclick="togglePause()">&#x25B6; Move</button>
+      <button class="hud-btn" id="btn-auto" onclick="toggleAuto()" title="Keep drawing new destinations and flying them every time the fleet arrives">Auto</button>
     </div>
     <div id="flight-status">Connecting&hellip;</div>
 
@@ -936,6 +937,7 @@
     // --- State Storage ---
     const uavs = {};
     let cameraMode = 'orbit';
+    let isAuto = false;      // mirrors the server's Auto mode
     let isPaused = true;     // mirrors the server; drones only fly after Move
     let isPlanning = false;
 
@@ -1031,6 +1033,9 @@
     function syncFlightState(data) {
       isPaused = data.paused;
       isPlanning = data.planning;
+      isAuto = !!data.auto;
+      document.getElementById('btn-auto').classList.toggle('active', isAuto);
+      setText('btn-auto', isAuto ? '\u21BB Auto: On' : '\u21BB Auto');
       const p = data.progress;
       const failed = !!(p && p.error);
       document.getElementById('btn-move').disabled = isPlanning || failed;
@@ -1055,6 +1060,7 @@
       } else {
         status = `Paused at t = ${data.sim_time.toFixed(1)} s`;
       }
+      if (isAuto && !failed) status = 'Auto · ' + status;
       setText('flight-status', status);
     }
 
@@ -1281,6 +1287,10 @@
 
     function togglePause() {
       postJSON('/api/pause', { paused: !isPaused });
+    }
+
+    function toggleAuto() {
+      postJSON('/api/auto', { auto: !isAuto });
     }
 
     function newDestinations() {
