@@ -1,0 +1,40 @@
+<div class="wrap">
+<header>
+  <h1>City in chaos: twelve drones, three emergencies, six ways to manage them</h1>
+  <p class="lede">The same 36 m × 36 m district, the same routes, the same wind and the same three chaos events in every panel.
+  Drones whose propellers touch (under 0.78 m) fall and stop. Replay of SkyMind's fleet simulation (CDP1 group physics model), seed 1 of 5.</p>
+</header>
+<div class="events" aria-label="Chaos events">
+  <span class="chip medical" id="evM">+ Medical drone: priority from take-off</span>
+  <span class="chip lost" id="evL">Lost signal: drone 2, 6–10 s</span>
+  <span class="chip lowbat" id="evB">Low battery: drone 3 returns home at 7 s</span>
+</div>
+<div class="transport" role="group" aria-label="Replay controls">
+  <button id="play" type="button">Play</button>
+  <button id="restart" type="button">Restart</button>
+  <span role="group" aria-label="Speed" style="display:flex;gap:4px">
+    <button type="button" data-speed="1" aria-pressed="false">1×</button>
+    <button type="button" data-speed="2" aria-pressed="true">2×</button>
+    <button type="button" data-speed="4" aria-pressed="false">4×</button>
+  </span>
+  <input id="scrub" type="range" min="0" max="70" step="0.2" value="0" aria-label="Replay time">
+  <span class="clock" id="clock">0.0 s</span>
+</div>
+<div class="legend" aria-hidden="true">
+  <span><i style="background:var(--drone)"></i>flying its route</span><span><i style="background:var(--avoid)"></i>SkyMind / ORCA avoiding</span>
+  <span><i style="background:var(--hold)"></i>holding (CPA hold)</span><span><i style="background:var(--done)"></i>delivered</span>
+  <span><i style="background:var(--crash)"></i>crashed</span><span><i style="background:var(--medical)"></i>medical drone</span>
+  <span><i style="background:var(--lost)"></i>lost signal (dashed: what SkyMind assumes)</span><span><i style="background:var(--lowbat)"></i>low battery</span>
+</div>
+<div class="grid" id="grid"></div>
+<div class="tablewrap">
+  <h2 style="margin-bottom:8px">Scoreboard: 5 different cities (seeds), same events</h2>
+  <table id="score"><thead><tr><th>Setup</th><th>Runs with 0 collisions</th><th>Collisions</th><th>Drones crashed</th><th>Near misses</th><th>Delivered</th><th>Medical drone arrived</th><th>Avg waiting (s)</th></tr></thead><tbody></tbody></table>
+</div>
+<div class="notes">
+  <p><b>What the setups are.</b> No SkyMind: straight routes. CPA hold: the lower-priority drone of a predicted conflict stops; the medical drone never stops. SkyMind tactical: both drones of a predicted conflict step sideways at the same altitude, and the medical drone keeps its path while the other takes the whole sidestep. Group ORCA: the CDP1 group's reciprocal collision avoidance (Python-RVO2, their parameters). Full SkyMind: the group's SIPP planner deconflicts the routes before take-off, and SkyMind's tactical layer handles what the plan did not foresee: the lost signal and the low-battery return. Full SkyMind v2 combines both teams' work: the group's SIPP plan, the group's ORCA for crowd avoidance, and SkyMind's priority rule. The medical drone keeps its path, and the others avoid it with a doubled safety radius.</p>
+  <p><b>Why combine them.</b> On its own, ORCA had no collisions but froze in dense head-on swaps (0% of 8–12 drones arrived) and pushed the medical drone 2.6 m off its line. SkyMind's sidestep never froze but collided in crowds. The SIPP plan removes the freeze, ORCA handles the crowd, and the priority rule keeps the medical drone straight.</p>
+  <p><b>Waiting.</b> Full SkyMind's waiting time is mostly planned departure delay from the SIPP plan, the cost of deconflicting in advance. CPA hold's waiting is drones stuck mid-air.</p>
+  <p><b>Limits.</b> Simulation with simplified multirotor physics, not PX4. The lost-signal drone keeps flying straight. The two-drone results on PX4 are in the log books.</p>
+</div>
+</div>
