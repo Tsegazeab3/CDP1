@@ -46,8 +46,10 @@ def scenario_poses(name):
     ox, oy, oz = (float(v) for v in (sc.get("gz_origin", "0,0,0").split(",") + ["0"])[:3])
     poses = []
     for p in rel:
-        x, y = (float(v) for v in p.split(",")[:2])
-        poses.append(f"{x + ox:g},{y + oy:g},{oz:g}" if (ox or oy or oz) else p)
+        v = [float(c) for c in p.split(",")]
+        x, y = v[0], v[1]
+        dz = v[2] if len(v) > 2 else 0.0      # optional 3rd value: spawn height relative to gz_origin z (sloped ground)
+        poses.append(f"{x + ox:g},{y + oy:g},{oz + dz:g}" if (ox or oy or oz or dz) else p)
     return poses, sc
 
 

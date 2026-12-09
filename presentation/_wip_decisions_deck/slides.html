@@ -1,0 +1,286 @@
+<section class="slide title" data-sec="Title">
+  <canvas class="swarm" width="1600" height="900"></canvas>
+  <div class="tinner">
+    <div class="kick f">SkyMind · CDP I · Design decisions</div>
+    <h1 class="f">Sky<span>Mind</span></h1>
+    <p class="sub f">What we are building, the decisions that shape it, and the simulation that puts them to the test</p>
+    <div class="team f"><div class='tm'><b>Tsegazeab Kebede</b><span>H00540222</span></div><div class='tm'><b>Firaol Birhanu</b><span>H00540197</span></div><div class='tm'><b>Firew Borsamo</b><span>H00540207</span></div><div class='tm'><b>Elias Endashaw</b><span>H00540220</span></div><div class='tm'><b>Ferhan Ibrahim</b><span>H00540217</span></div></div>
+  </div>
+  <aside class="notes">
+    <p><b>Open (20 s).</b> "We will show what SkyMind is, walk through the design decisions in the order they depend on each other, show what they mean together, and finish with our simulation over a real neighbourhood in Ras Al Khaimah."</p>
+    <p>Keys: → / ← move, <b>N</b> notes, <b>P</b> pause an animation, <b>1–9</b> replay one step, <b>F</b> fullscreen.</p>
+  </aside>
+</section>
+
+<section class="slide" data-sec="What we are making">
+  <header><div class="kick f">01 · What we are making</div><h2 class="f">Many delivery drones sharing one city sky, safely</h2></header>
+  <div class="flow">
+    <div class="fs f"><div class="fn">1</div><b>Plan before take-off</b><span>A central service plans every flight in space <i>and time</i>, around every flight already approved.</span></div>
+    <div class="fa f">→</div>
+    <div class="fs f"><div class="fn">2</div><b>Fly the receipt</b><span>Each drone gets a signed receipt (its 4D path) and follows it.</span></div>
+    <div class="fa f">→</div>
+    <div class="fs hl f"><div class="fn">3</div><b>Avoid surprises on board</b><span>Drones tell each other where they are; if something unplanned comes close, the drone itself moves away.</span></div>
+  </div>
+  <div class="statement f"><div class="kick">The problem in one line</div>A plan made minutes ago cannot see a late drone, an emergency flight or a gust: <b>planning keeps conflicts rare, the drones handle the rest.</b></div>
+  <aside class="notes">
+    <p><b>Message:</b> two layers. Strategic = the centre, before take-off. Tactical = on each drone, in flight.</p>
+    <p><b>Why both?</b> Strategic alone fails when reality drifts from the plan (wind, delays, priority flights). Tactical alone does not scale and gives no guarantees on airspace use.</p>
+    <p><b>If asked "is this like U-space / UTM?"</b> Yes: strategic deconfliction of 4D operational intents is what U-space and ASTM F3548-21 do; our addition is the onboard tactical layer over a direct drone-to-drone link.</p>
+  </aside>
+</section>
+
+<section class="slide anim" data-algo="workflow" data-sec="What we are making">
+  <header><div class="kick">01 · What we are making · one flight</div><h2 class="a-name"></h2></header>
+  <div class="cvbox f"><canvas></canvas><div class="cvhint"></div></div>
+  <aside class="apanel">
+    <div class="chips f"><span class="chip a-family"></span><span class="chip alt a-role"></span></div>
+    <p class="a-idea f"></p>
+    <ol class="a-steps f"></ol>
+    <div class="pc f"><div class="pro"><b>+</b><span class="a-pro"></span></div><div class="con"><b>−</b><span class="a-con"></span></div></div>
+    <div class="a-cite f"></div>
+  </aside>
+  <aside class="notes">
+    <p>Walk the steps: operator gives only drone ID, start, destination. Registry adds the drone's limits. Planner plans around approved flights. Validator checks separation and battery. The receipt is signed. The drone flies it.</p>
+    <p><b>Q: what is in the receipt?</b> The 4D path (position over time), departure time and thresholds; signed by the centre so the drone and others can check it came from SkyMind.</p>
+  </aside>
+</section>
+
+<section class="slide" data-sec="Decisions">
+  <header><div class="kick f">02 · The decisions</div><h2 class="f">Six decisions, each one builds on the last</h2></header>
+  <div class="chain">
+    <div class="ck f"><i>1</i><b>Architecture</b><span>Who decides what, over which link</span></div>
+    <div class="ck f"><i>2</i><b>Positioning</b><span>Where am I, and how sure?</span></div>
+    <div class="ck f"><i>3</i><b>Message</b><span>What I tell my neighbours</span></div>
+    <div class="ck f"><i>4</i><b>Rates &amp; link rules</b><span>How often, and what if a neighbour goes quiet</span></div>
+    <div class="ck f"><i>5</i><b>Tactical avoidance</b><span>How I get out of the way</span></div>
+    <div class="ck f"><i>6</i><b>Security</b><span>Can I trust what I hear?</span></div>
+  </div>
+  <div class="after f"><span>then</span><b>What they mean together</b><em>→</em><b>Evidence from simulation</b><em>→</em><b>Final simulation on a real map</b></div>
+  <p class="cap f">Only the options we chose are shown. Each slide is marked <span class="tagok">Agreed</span> or <span class="tagpr">Proposed</span> (our recommendation where the briefs disagreed, still to be confirmed by the team).</p>
+  <aside class="notes">
+    <p><b>Why this order:</b> each decision needs the one before. You cannot size the message until you know what position you have and how accurate it is; you cannot pick a rate until you know the message size; the avoidance method depends on how fresh and how accurate the neighbour data is; security wraps the message.</p>
+    <p><b>Sources:</b> Brief 1 (tactical avoidance), Brief 3 (connection protocol), the Communication Layer report, the positioning brief, and our report draft. Where they disagreed we made a recommendation, shown as "Proposed".</p>
+  </aside>
+</section>
+
+<section class="slide anim" data-algo="arch" data-sec="Decisions">
+  <header><div class="kick">Decision 1 of 6 · Architecture</div><h2 class="a-name"></h2></header>
+  <div class="cvbox f"><canvas></canvas><div class="cvhint"></div></div>
+  <aside class="apanel">
+    <div class="chips f"><span class="chip a-family"></span><span class="chip alt a-role"></span></div>
+    <p class="a-idea f"></p>
+    <ol class="a-steps f"></ol>
+    <div class="pc f"><div class="pro"><b>+</b><span class="a-pro"></span></div><div class="con"><b>−</b><span class="a-con"></span></div></div>
+    <div class="a-cite f"></div>
+  </aside>
+  <aside class="notes">
+    <p><b>Two channels:</b> drone-to-drone broadcast over ESP-NOW (fast, local, no infrastructure) for tactical state; drone-to-centre over cellular LTE/5G for receipts, deviation reports, re-plans and position reports.</p>
+    <p><b>Why the centre is not in the avoidance loop:</b> a cellular round trip and a central solver add delay and a single point of failure; avoidance must work even if the centre link drops.</p>
+    <p><b>Other brands:</b> we receive their Remote ID (about 1 Hz, not authenticated) and treat them as non-cooperative: they will not move for us.</p>
+    <p><b>Hardware:</b> an add-on pod: ESP32-S3 (ESP-NOW, Remote ID, HMAC) plus a multi-constellation GNSS receiver, MAVLink 2 (signed) to PX4/ArduPilot.</p>
+  </aside>
+</section>
+
+<section class="slide anim" data-algo="pos" data-sec="Decisions">
+  <header><div class="kick">Decision 2 of 6 · Positioning</div><h2 class="a-name"></h2></header>
+  <div class="cvbox f"><canvas></canvas><div class="cvhint"></div></div>
+  <aside class="apanel">
+    <div class="chips f"><span class="chip a-family"></span><span class="chip alt a-role"></span></div>
+    <p class="a-idea f"></p>
+    <ol class="a-steps f"></ol>
+    <div class="pc f"><div class="pro"><b>+</b><span class="a-pro"></span></div><div class="con"><b>−</b><span class="a-con"></span></div></div>
+    <div class="a-cite f"></div>
+  </aside>
+  <aside class="notes">
+    <p><b>Numbers:</b> standard GNSS ≤ 8 m horizontal, ≤ 13 m vertical at 95 % (GPS service benchmark). Design value σ = 3.3 m horizontal (≈ 8 m at 95 %).</p>
+    <p><b>Why fuse:</b> the broadcast is the flight controller's EKF state (GNSS + IMU + barometer), so it is smooth and available at 20 Hz even if GNSS gives 5 Hz.</p>
+    <p><b>Why barometer for altitude:</b> raw GNSS vertical error (13 m) is bigger than the gap between our flight levels (20 m / 25 m in the simulation).</p>
+    <p><b>Planner profiles:</b> standard GPS 25 m separation radius, RTK 6 m, UWB 2.5 m (indoor demo).</p>
+    <p><b>Q: why not RTK for everyone?</b> It needs a correction stream (NTRIP) and costs more; we keep it as the upgrade for operators who need tight spacing.</p>
+    <p><b>Still open:</b> a typical and worst-case figure for a named receiver; how much nearby receivers share their error (could make drone-to-drone error much smaller).</p>
+  </aside>
+</section>
+
+<section class="slide anim" data-algo="msg" data-sec="Decisions">
+  <header><div class="kick">Decision 3 of 6 · The message</div><h2 class="a-name"></h2></header>
+  <div class="cvbox f"><canvas></canvas><div class="cvhint"></div></div>
+  <aside class="apanel">
+    <div class="chips f"><span class="chip a-family"></span><span class="chip alt a-role"></span></div>
+    <p class="a-idea f"></p>
+    <ol class="a-steps f"></ol>
+    <div class="pc f"><div class="pro"><b>+</b><span class="a-pro"></span></div><div class="con"><b>−</b><span class="a-con"></span></div></div>
+    <div class="a-cite f"></div>
+  </aside>
+  <aside class="notes">
+    <p><b>Layout (40 B):</b> ID 4 · position 12 (int32 lat, lon in 1e-7° ≈ 1 cm, alt in mm, same as MAVLink GLOBAL_POSITION_INT) · velocity 6 (int16 cm/s) · GNSS time of week 4 (ms) · sequence 2 · flags 1 · reciprocity share 1 · position σ 1 (0.1 m steps) · key number 1 · HMAC tag 8.</p>
+    <p><b>Why GNSS time, not a counter:</b> every drone shares the same clock, so a receiver can compute how old the data is and extrapolate.</p>
+    <p><b>Why position σ:</b> the receiver sizes its safety bubble from it, and can flag a neighbour whose reported position is implausible.</p>
+    <p><b>Intent message:</b> next 2 waypoints with times at 1–2 Hz = 43 B (fits); 3 waypoints = 58 B (does not).</p>
+    <p><b>Q: why not send whole planned paths?</b> 310 B: over our 48 B limit and over ESP-NOW's 250 B frame. Neighbours are predicted at constant velocity instead.</p>
+  </aside>
+</section>
+
+<section class="slide anim" data-algo="rates" data-sec="Decisions">
+  <header><div class="kick">Decision 4 of 6 · Rates and link-loss rules</div><h2 class="a-name"></h2></header>
+  <div class="cvbox f"><canvas></canvas><div class="cvhint"></div></div>
+  <aside class="apanel">
+    <div class="chips f"><span class="chip a-family"></span><span class="chip alt a-role"></span></div>
+    <p class="a-idea f"></p>
+    <ol class="a-steps f"></ol>
+    <div class="pc f"><div class="pro"><b>+</b><span class="a-pro"></span></div><div class="con"><b>−</b><span class="a-con"></span></div></div>
+    <div class="a-cite f"></div>
+  </aside>
+  <aside class="notes">
+    <p><b>Where the briefs disagreed:</b> rates from 1 Hz to 50 Hz; latency 10 ms (radio, one way) vs 200 ms (end to end). They measure different things, so we keep both: radio p95 ≤ 10 ms, end-to-end data age p95 ≤ 100 ms.</p>
+    <p><b>Silence rule by time, not cycles:</b> "2 missed cycles" is 0.1 s at 20 Hz (too jumpy); "3 cycles" at 5 Hz is 0.6 s. A fixed 0.5 s works at any rate.</p>
+    <p><b>Own link lost:</b> indoor demo lands within 2 s (safety rule). Outdoors: keep flying the authorised receipt with bigger buffers; landing on loss would let a jammer ground the fleet.</p>
+    <p><b>Q: how many drones per channel?</b> About 59 at 20 Hz in theory, about 30–40 in our model (next slides). 100 drones needs adaptive rates, nearest-neighbour sets or more channels (open).</p>
+  </aside>
+</section>
+
+<section class="slide anim" data-algo="tactical" data-sec="Decisions">
+  <header><div class="kick">Decision 5 of 6 · Tactical avoidance</div><h2 class="a-name"></h2></header>
+  <div class="cvbox f"><canvas></canvas><div class="cvhint"></div></div>
+  <aside class="apanel">
+    <div class="chips f"><span class="chip a-family"></span><span class="chip alt a-role"></span></div>
+    <p class="a-idea f"></p>
+    <ol class="a-steps f"></ol>
+    <div class="pc f"><div class="pro"><b>+</b><span class="a-pro"></span></div><div class="con"><b>−</b><span class="a-con"></span></div></div>
+    <div class="a-cite f"></div>
+  </aside>
+  <aside class="notes">
+    <p><b>ORCA in one line:</b> each drone picks the velocity closest to its plan that is guaranteed collision-free for a short horizon, assuming neighbours do their share; a small linear program.</p>
+    <p><b>Our additions:</b> extrapolate late data (p + v·Δt), inflate the bubble with data age and position σ, and unequal effort: the reciprocity share α in the message tells others how much this drone will yield.</p>
+    <p><b>Right of way:</b> manned aircraft → non-cooperative → priority missions → the less agile drone; the more agile drone does most of the avoiding.</p>
+    <p><b>If the solver finds no answer:</b> brake, then climb within the band.</p>
+    <p><b>Q: why not DMPC (Brief 1's front-runner)?</b> DMPC and CBF need a Raspberry Pi-class computer; our pod has an ESP32-S3. Rule we proposed: replace ORCA only if the ablation shows fewer loss-of-separation events at our link values <i>and</i> p95 solve time under one cycle on the target computer.</p>
+  </aside>
+</section>
+
+<section class="slide anim" data-algo="sec" data-sec="Decisions">
+  <header><div class="kick">Decision 6 of 6 · Security</div><h2 class="a-name"></h2></header>
+  <div class="cvbox f"><canvas></canvas><div class="cvhint"></div></div>
+  <aside class="apanel">
+    <div class="chips f"><span class="chip a-family"></span><span class="chip alt a-role"></span></div>
+    <p class="a-idea f"></p>
+    <ol class="a-steps f"></ol>
+    <div class="pc f"><div class="pro"><b>+</b><span class="a-pro"></span></div><div class="con"><b>−</b><span class="a-con"></span></div></div>
+    <div class="a-cite f"></div>
+  </aside>
+  <aside class="notes">
+    <p><b>HMAC:</b> HMAC-SHA256 with a shared fleet key, cut to 8 bytes; key number in the message so keys can be rotated; key held in ESP32-S3 eFuse. Replay check on GNSS time + sequence number.</p>
+    <p><b>Rejected:</b> Ed25519 signature on every 20 Hz message (≈ 24 ms to verify on the ESP32-S3; with 8 neighbours that is 192 ms of work per 50 ms cycle, our calculation); ESP-NOW's own encryption (does not work for broadcast); blockchain in flight.</p>
+    <p><b>Also:</b> ESP-NOW ≥ 2.5.2 (CVE-2024-42483 replay bug). Signed receipts and commands from the centre (low rate, so per-drone signatures are fine).</p>
+    <p><b>Known weakness (say it if asked):</b> a captured drone leaks the fleet key; physics plausibility checks on received data and key rotation limit the damage. Firmware protection (secure boot, flash encryption) is still open.</p>
+  </aside>
+</section>
+
+<section class="slide" data-sec="What it means">
+  <header><div class="kick f">03 · What the decisions mean together</div><h2 class="f">With a fast link, positioning sets the safety margin</h2></header>
+  <div class="eb f">
+    <div class="ebrow"><div class="ebl"><b>Standard GNSS</b><span>σ 3.3 m · data 100 ms · 20 Hz</span></div>
+      <div class="ebt"><i style="--w:62.3%;--c:var(--cyan)"></i><i style="--w:12.3%;--c:var(--gold)"></i><i style="--w:.5%;--c:var(--violet)"></i>
+        <div class="mk" style="left:96.2%"><span>planner radius 25 m</span></div></div><div class="ebv">19.4 m</div></div>
+    <div class="ebrow"><div class="ebl"><b>RTK</b><span>σ 0.05 m · data 100 ms · 20 Hz</span></div>
+      <div class="ebt"><i style="--w:1%;--c:var(--cyan)"></i><i style="--w:12.3%;--c:var(--gold)"></i><i style="--w:.5%;--c:var(--violet)"></i>
+        <div class="mk" style="left:23.1%"><span>RTK radius 6 m</span></div>
+        <div class="mk red" style="left:14.8%"><span>final simulation: closest 3.85 m</span></div></div><div class="ebv">3.5 m</div></div>
+    <div class="eblg"><span><i style="background:var(--cyan)"></i>position error (2 × 2.45 σ)</span><span><i style="background:var(--gold)"></i>data age × closing speed</span><span><i style="background:var(--violet)"></i>manoeuvre</span><span class="m">Δr = 2·2.45σ + v_rel(τ + 1/f + δ) + ½a(τ + 1/f)² · v_rel 20 m/s</span></div>
+  </div>
+  <div class="rules">
+    <div class="f"><b>The link is not the bottleneck</b><span>20 Hz and 100 ms add only 3.2 m.</span></div>
+    <div class="f"><b>The planner absorbs GNSS error</b><span>25 m separation for standard GNSS keeps the tactical layer a backup.</span></div>
+    <div class="f"><b>Tight spacing needs RTK</b><span>Centimetre positioning brings the margin to a few metres.</span></div>
+  </div>
+  <aside class="notes">
+    <p><b>Read the bars:</b> the required margin Δr between two drones = position error of both + how far they close during the data age and one update interval + the manoeuvre. Communication Layer report's error budget, our numbers.</p>
+    <p><b>Standard GNSS:</b> 16.2 m from position, 3.2 m from data age, 0.06 m manoeuvre = 19.4 m. This is why the planner uses a 25 m radius for standard GPS.</p>
+    <p><b>RTK:</b> 3.5 m total. The red marker is our final simulation's closest approach (3.85 m): fine with RTK, not with standard GNSS, which is exactly why the strategic layer must stop such encounters from happening.</p>
+    <p><b>Rule we adopted:</b> strategic separation must exceed the tactical trigger by at least position error + closing speed × latency.</p>
+    <p><b>Caveat:</b> nearby receivers share part of their error; if measured, the GNSS bar could shrink a lot (open).</p>
+  </aside>
+</section>
+
+<section class="slide" data-sec="Evidence">
+  <header><div class="kick f">04 · Evidence · the link</div><h2 class="f">One ESP-NOW channel carries about 40 drones at 20 Hz</h2></header>
+  <div class="charts f">__CHARTS__</div>
+  <p class="cap f">Model of the 40-byte message on one shared 2.4 GHz channel (carrier sense, random back-off, no retries), 2 seeds per point. <b>Simulated, not yet measured on ESP32-S3 nodes.</b></p>
+  <aside class="notes">
+    <p><b>Takeaway:</b> up to about 40 drones in range of each other, delivery ≥ 95 % and latency p95 under 10 ms, meeting our link targets. At 50 drones delivery falls to 82–88 %; at 100 it collapses to 25 % because frames collide.</p>
+    <p><b>In the final mission</b> (10 drones): 99.2 % of messages delivered within 55 m, latency p95 3.0 ms.</p>
+    <p><b>So for 100-drone scenarios:</b> only drones within the alert range send at 20 Hz (others 1 Hz), neighbour sets limited by range, or several channels. Still to be measured on our ESP32-S3 nodes: the model's constants are stated in the emulator output.</p>
+  </aside>
+</section>
+
+<section class="slide" data-sec="Evidence">
+  <header><div class="kick f">04 · Evidence · real autopilots</div><h2 class="f">PX4 autopilots on a real map of Ras Al Khaimah</h2></header>
+  <div class="cols2 m2">
+    <div class="stats">
+      <div class="stat f"><span class="n" data-c="10">10</span><small>PX4 drones in Gazebo on 2 × 2 km of real terrain and buildings; all pass pre-flight checks</small></div>
+      <div class="stat f"><span class="n" data-c="0.3" data-d="1">0.3</span><small>metres: worst error following the strategic plan (SIPP, 10 drones, first minute of flight)</small></div>
+      <div class="stat f"><span class="n" data-c="5" data-d="0">5</span><small>metres of strategic separation kept the tactical layer idle</small></div>
+      <div class="stat f"><span class="n bad" data-c="4.0" data-d="1">4.0</span><small>metres of strategic separation caused avoidance cascades and an abort</small></div>
+    </div>
+    <ul class="bl">
+      <li class="f"><b>Same code as the drones would run:</b> our controller talks to real PX4 flight software (SITL) over ROS 2.</li>
+      <li class="f"><b>Real place:</b> satellite image, terrain heights and OpenStreetMap buildings around both HCT campuses.</li>
+      <li class="f"><b>Lesson that became a rule:</b> with 4.0 m planned and a 4.5 m tactical trigger, drones kept triggering each other. Strategic separation must sit well above the tactical trigger.</li>
+    </ul>
+  </div>
+  <aside class="notes">
+    <p><b>Setup:</b> PX4 SITL x500 quadcopters in Gazebo, one PX4 per drone, Micro XRCE-DDS to ROS 2, our SkyMind controller. World built from Esri imagery, Mapbox terrain and OSM buildings.</p>
+    <p><b>0.3 m:</b> worst tracking error of any drone against the SIPP plan in the first minute of a 10-drone flight (mean 0.02–0.17 m).</p>
+    <p><b>The 4.0 m run:</b> plan minimum separation 4.0 m with a 4.5 m tactical trigger → avoidance cascades, closest 0.93 m, abort. Plans with ≥ 5 m: tactical layer never triggered. This is the evidence behind the margin rule on the previous slide.</p>
+    <p><b>Honest limit:</b> a full 10-drone mission end to end in PX4 is the next run; the final slide is a modelled flight on the same map.</p>
+  </aside>
+</section>
+
+<section class="slide anim" data-algo="final" data-sec="Final simulation">
+  <header><div class="kick">05 · Final simulation · Ras Al Khaimah</div><h2 class="a-name"></h2></header>
+  <div class="cvbox f"><canvas></canvas><div class="cvhint"></div></div>
+  <aside class="apanel">
+    <div class="chips f"><span class="chip a-family"></span><span class="chip alt a-role"></span></div>
+    <p class="a-idea f"></p>
+    <ol class="a-steps f"></ol>
+    <div class="pc f"><div class="pro"><b>+</b><span class="a-pro"></span></div><div class="con"><b>−</b><span class="a-con"></span></div></div>
+    <div class="a-cite f"></div>
+    <button class="open3d" type="button" onclick="window.open('http://localhost:8000','_blank')">Open the 3D replay ↗</button>
+  </aside>
+  <aside class="notes">
+    <p><b>Story:</b> stage 1, ten flight requests; stage 2, nine deliveries planned by D4ORM (0 conflicts, closest pair 7.5 m); stage 3, a medical emergency (UAV 10) launches with priority and <i>no</i> strategic slot; its path crosses UAV 1's, planned to pass 0.45 m apart.</p>
+    <p><b>What happened:</b> at 237.6 s UAV 1 detects the conflict 18.8 m away (predicted closest 2.1 m in 6.7 s). UAV 10 has right of way, so UAV 1 sidesteps. Closest approach 3.85 m at 244 s; released at 246.8 s, 8.9 m apart and diverging. Every drone reaches its destination.</p>
+    <p><b>Link during the mission (model):</b> 28,756 messages, 99.2 % delivered within 55 m, latency p95 3.0 ms.</p>
+    <p><b>Honest limits:</b> modelled flight (receipt followed exactly + onboard tactical model), not yet a PX4 run of this mission. 3.85 m is safe with RTK-class positioning, not with standard GNSS (previous slide).</p>
+    <p><b>3D replay:</b> start the viewer first: <code>python3 -m http.server 8000 -d sim/replay</code>.</p>
+  </aside>
+</section>
+
+<section class="slide" data-sec="Conclusion">
+  <header><div class="kick f">06 · Conclusion</div><h2 class="f">The decisions fit together, and the simulation shows where the margin comes from</h2></header>
+  <div class="syn">
+    <div class="sy f"><i>1</i><span>The <b>centre</b> plans and signs; drones <b>avoid on board</b> over their own link.</span></div>
+    <div class="sy f"><i>2</i><span><b>Fused GNSS</b> tells each drone where it is, and how sure it is.</span></div>
+    <div class="sy f"><i>3</i><span>A <b>40-byte signed message</b> at <b>20 Hz</b> keeps neighbour data under 100 ms old.</span></div>
+    <div class="sy f"><i>4</i><span>That is enough for <b>delay-compensated ORCA</b> on a small ESP32-S3.</span></div>
+    <div class="sy f"><i>5</i><span>With a fast link, <b>positioning sets the margin</b>: 25 m plans for GNSS, a few metres with RTK.</span></div>
+  </div>
+  <div class="next f"><div class="kick">Next, to close the open questions</div>
+    <span>Measure ESP-NOW on real ESP32-S3 nodes</span><span>Fly the full RAK mission in PX4</span><span>Run the avoidance ablation (ORCA vs DMPC / CBF)</span><span>Choose a sensor for drones and birds that do not broadcast</span></div>
+  <aside class="notes">
+    <p><b>Synthesis (say it as one argument):</b> because the centre removes planned conflicts, the drones only need a light, fast backup. A 40 B signed message at 20 Hz gives fresh data cheaply, which lets ORCA run on the ESP32-S3. Once the link is fast, positioning error dominates, so the planner's separation is sized from the GNSS accuracy. The final simulation shows the backup working, and its 3.85 m closest approach shows why the planner must keep such encounters rare.</p>
+    <p><b>Open (from our integrated design file):</b> 2.4 GHz power limit (we use 10 mW until TDRA answers), floor height, ADS-B In for manned aircraft, firmware security, clock sync to 10 ms.</p>
+  </aside>
+</section>
+
+<section class="slide title end" data-sec="Questions">
+  <canvas class="swarm" width="1600" height="900"></canvas>
+  <div class="tinner">
+    <div class="kick f">SkyMind · CDP I</div>
+    <h1 class="f">Thank <span>you</span></h1>
+    <p class="sub f">Questions and discussion</p>
+    <div class="team f"><div class='tm'><b>Tsegazeab Kebede</b><span>H00540222</span></div><div class='tm'><b>Firaol Birhanu</b><span>H00540197</span></div><div class='tm'><b>Firew Borsamo</b><span>H00540207</span></div><div class='tm'><b>Elias Endashaw</b><span>H00540220</span></div><div class='tm'><b>Ferhan Ibrahim</b><span>H00540217</span></div></div>
+  </div>
+  <aside class="notes">
+    <p><b>Likely questions:</b> Why ESP-NOW and not Wi-Fi/cellular for avoidance? (connectionless broadcast, ms latency, no infrastructure) · What if GNSS is spoofed? (σ in the message, speed-jump test on board, cross-checks at the centre, Galileo OSNMA where supported) · What about birds? (open: no sensor chosen; ToF only as a last-resort trigger) · How does it scale to 100 drones? (one channel ≈ 40; adaptive rates / several channels).</p>
+  </aside>
+</section>
