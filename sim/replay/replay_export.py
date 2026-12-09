@@ -136,6 +136,8 @@ def main():
 
     plan, planner = {}, None
     plan_path = rec.get("plan_receipt") if rec else meta["args"].get("plan")
+    if rec and plan_path and not os.path.isfile(plan_path):            # moved with the modelled flight (results/)
+        plan_path = os.path.join(os.path.dirname(os.path.abspath(os.path.expanduser(a.receipt))), os.path.basename(plan_path))
     if plan_path and os.path.isfile(plan_path):
         p = json.load(open(plan_path))
         planner = p.get("planner")
