@@ -65,25 +65,33 @@ def make_scenario(n: int, kind: str, seed: int, sensor: str):
     """Returns starts, goals (N, 6) in NED (z negative up) and drone classes."""
     rng = np.random.RandomState(seed)
     classes = [CLASSES[i % len(CLASSES)] for i in range(n)]
+    r_safe = so.SENSOR_PROFILES[sensor].safe_separation_radius_m
+    # Strategic optimizers use stop_distance / arrival_tolerance_m = max(5, 1.5*r_safe).
+    # Keep every trip strictly longer so no drone starts already inside its goal zone.
+    min_trip_m = max(5.0, r_safe * 1.5) + 1.0
     if kind in ("swap", "circle_random"):
         # circle_random: a random derangement of the circle points, so every
-        # drone gets a different destination that is not its own start.
+        # drone gets a different destination that is not its own start and
+        # exceeds the arrival-tolerance radius.
         # (gpu_benchmark.py --scenario random could give two drones the same
         # goal, which forces violations no planner can avoid.)
+        ang = np.arange(n) * (2 * math.pi / n)
+        pts_xy = np.column_stack([RADIUS_M * np.cos(ang), RADIUS_M * np.sin(ang)])
         perm = np.arange(n)
-        while kind == "circle_random" and np.any(perm == np.arange(n)):
+        while kind == "circle_random":
+            dists = np.linalg.norm(pts_xy[perm] - pts_xy, axis=-1)
+            if np.all(dists > min_trip_m):
+                break
             perm = rng.permutation(n)
         starts, goals = [], []
         for i in range(n):
-            ang = i * 2 * math.pi / n
             z = -(90.0 if i % 2 == 0 else 105.0)
-            sx, sy = RADIUS_M * math.cos(ang), RADIUS_M * math.sin(ang)
+            sx, sy = float(pts_xy[i, 0]), float(pts_xy[i, 1])
             if kind == "swap":
                 gx, gy = -sx, -sy
             else:
                 j = int(perm[i])  # drone keeps its start altitude
-                ga = j * 2 * math.pi / n
-                gx, gy = RADIUS_M * math.cos(ga), RADIUS_M * math.sin(ga)
+                gx, gy = float(pts_xy[j, 0]), float(pts_xy[j, 1])
             starts.append([sx, sy, z, 0, 0, 0])
             goals.append([gx, gy, z, 0, 0, 0])
         return np.array(starts, float), np.array(goals, float), classes
@@ -93,7 +101,6 @@ def make_scenario(n: int, kind: str, seed: int, sensor: str):
         # change altitude band (start and goal altitude differ), which exercises
         # the layer-transition rules (D2, D3). Points keep a minimum spacing so
         # nobody starts or ends inside another drone's separation volume.
-        r_safe = so.SENSOR_PROFILES[sensor].safe_separation_radius_m
         alts = np.array([45.0, 60.0, 75.0, 90.0, 105.0])
         half = RADIUS_M
 
@@ -120,6 +127,19 @@ def make_scenario(n: int, kind: str, seed: int, sensor: str):
         zb = np.array([rng.choice(alts[alts != a]) for a in za])
         starts = np.column_stack([o, -za, np.zeros((n, 3))])
         goals = np.column_stack([d, -zb, np.zeros((n, 3))])
+        # Repair any short trip (<= min_trip_m) by swapping horizontal destinations.
+        for i in range(n):
+            if np.linalg.norm(goals[i, :3] - starts[i, :3]) > min_trip_m:
+                continue
+            for j in range(n):
+                if j == i:
+                    continue
+                gi = np.array([goals[j, 0], goals[j, 1], goals[i, 2]])
+                gj = np.array([goals[i, 0], goals[i, 1], goals[j, 2]])
+                if (np.linalg.norm(gi - starts[i, :3]) > min_trip_m
+                        and np.linalg.norm(gj - starts[j, :3]) > min_trip_m):
+                    goals[i, :2], goals[j, :2] = goals[j, :2].copy(), goals[i, :2].copy()
+                    break
         return starts, goals, classes
 
     raise ValueError(f"unknown scenario {kind}")

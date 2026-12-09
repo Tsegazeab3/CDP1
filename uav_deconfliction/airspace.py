@@ -412,16 +412,21 @@ def compute_fleet_metrics(
             dep = int(np.nonzero(on_pad)[0].max())
         else:
             dep = steps
-        at_goal = np.linalg.norm(p - goal_pos[i], axis=-1) <= arrival_tolerance_m
-        at_goal[:dep] = False
-        reached = bool(at_goal.any())
-        arr = int(np.argmax(at_goal)) if reached else steps - 1
-        if dep < steps:
-            airborne[dep : arr + 1, i] = True
+        already_at_goal = (not moved.any()) and (float(np.linalg.norm(p[0] - goal_pos[i])) <= arrival_tolerance_m)
+        if already_at_goal:
+            reached = True
+            arr = 0
+        else:
+            at_goal = np.linalg.norm(p - goal_pos[i], axis=-1) <= arrival_tolerance_m
+            at_goal[:dep] = False
+            reached = bool(at_goal.any())
+            arr = int(np.argmax(at_goal)) if reached else steps - 1
+            if dep < steps:
+                airborne[dep : arr + 1, i] = True
 
         fly = slice(dep, arr + 1) if dep < steps else slice(0, 0)
         hover = float(np.sum(speed[fly][1:-1] < HOVER_SPEED_MS) * dt) if dep < steps else 0.0
-        ground = dep * dt if dep < steps else steps * dt
+        ground = 0.0 if already_at_goal else (dep * dt if dep < steps else steps * dt)
         flight = (arr - dep) * dt if dep < steps else 0.0
         a_max = float(max_accels[i]) if max_accels is not None else math.inf
         v_max = max(float(max_speeds[i]), 1e-6)

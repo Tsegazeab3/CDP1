@@ -172,6 +172,19 @@ class TestFleetMetrics(unittest.TestCase):
         events = m.drones[0].layer_transitions
         self.assertEqual([e["to_band"] for e in events], [1, 2, 3])
 
+    def test_drone_starting_inside_goal_tolerance_without_moving_counts_arrived(self):
+        track = np.repeat([[0.0, 0.0, -90.0, 0.0, 0.0, 0.0]], 20, axis=0)
+        m = a.compute_fleet_metrics(
+            track[:, None, :], self.dt, ["COURIER"], [12.0], [0.6], 25.0,
+            goals=np.array([[20.0, 0.0, -90.0]]), arrival_tolerance_m=37.5,
+        )
+        d = m.drones[0]
+        self.assertTrue(d.reached_goal)
+        self.assertEqual(d.ground_delay_s, 0.0)
+        self.assertEqual(d.flight_time_s, 0.0)
+        self.assertEqual(d.total_delay_s, 0.0)
+        self.assertEqual(d.energy_wh, 0.0)
+
 
 if __name__ == "__main__":
     unittest.main()

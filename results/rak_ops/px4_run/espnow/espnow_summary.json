@@ -1,0 +1,124 @@
+{
+  "note": "MODEL output (sim/espnow_emulator.py), not a hardware measurement",
+  "drones": [
+    1,
+    2,
+    3,
+    4,
+    5,
+    6,
+    7,
+    8,
+    9,
+    10
+  ],
+  "emergency": [
+    10
+  ],
+  "duration_s": 484.0,
+  "seed": 1,
+  "frames_sent": 33388,
+  "frames_collided": 14,
+  "collision_rate": 0.00042,
+  "channel_use_mean": 0.05904,
+  "receptions_logged": 170032,
+  "delivered": 110740,
+  "delivery_ratio": 0.65129,
+  "delivery_ratio_within_55m": 0.99385,
+  "frames_generated": 33388,
+  "frames_dropped_queue_full": 0,
+  "queue_drop_rate": 0.0,
+  "delivery_by_distance": {
+    "0-20 m": {
+      "receptions": 42584,
+      "delivery": 0.9982
+    },
+    "55-80 m": {
+      "receptions": 16664,
+      "delivery": 0.7945
+    },
+    "80-120 m": {
+      "receptions": 20699,
+      "delivery": 0.1589
+    },
+    ">120 m": {
+      "receptions": 37924,
+      "delivery": 0.0013
+    },
+    "20-40 m": {
+      "receptions": 35645,
+      "delivery": 0.9969
+    },
+    "40-55 m": {
+      "receptions": 16516,
+      "delivery": 0.976
+    }
+  },
+  "latency_ms": {
+    "p50": 2.201,
+    "p95": 2.991,
+    "p99": 3.462,
+    "max": 4.753,
+    "share_over_10ms": 0.0
+  },
+  "data_age_ms_within_alert_range": {
+    "p50": 27.418,
+    "p95": 45.854,
+    "max": 1980.5,
+    "worst_pairs_p95": [
+      {
+        "pair": "7->8",
+        "p95_ms": 49.0,
+        "samples": 439
+      },
+      {
+        "pair": "7->2",
+        "p95_ms": 48.9,
+        "samples": 486
+      },
+      {
+        "pair": "7->4",
+        "p95_ms": 48.8,
+        "samples": 492
+      },
+      {
+        "pair": "7->5",
+        "p95_ms": 48.8,
+        "samples": 441
+      },
+      {
+        "pair": "10->2",
+        "p95_ms": 48.6,
+        "samples": 24
+      }
+    ]
+  },
+  "message_bytes": 40,
+  "airtime_us": 856.0,
+  "test_hmac_key_hex": "2291d8cdc310411e7ec27378a661c935",
+  "model": {
+    "phy_rate_mbps": 1.0,
+    "preamble_us": 192.0,
+    "overhead_bytes": 43,
+    "difs_us": 50.0,
+    "slot_us": 20.0,
+    "cw": 31,
+    "tx_stack_ms": [
+      0.6,
+      1.0
+    ],
+    "rx_stack_ms": [
+      0.1,
+      0.3
+    ],
+    "timer_jitter_ms": 0.5,
+    "range_d50_m": 80.0,
+    "range_w_m": 8.5,
+    "alert_range_m": 60.0,
+    "rate_hi_hz": 20.0,
+    "rate_lo_hz": 1.0,
+    "sigma_m": 3.3,
+    "payload_bytes": 40,
+    "tx_queue": 4
+  }
+}

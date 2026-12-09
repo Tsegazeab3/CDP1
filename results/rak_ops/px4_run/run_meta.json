@@ -1,0 +1,205 @@
+{
+  "run_id": "20261209T183607Z_rak_ops_tactical_p1_77a2ad",
+  "source": "controller on PX4 telemetry (SITL/Gazebo)",
+  "started_utc": "20261209T183607Z",
+  "host": "RKWINV-DT-02-B",
+  "git_commit": "d6dd80cf6f8257d0e78d0fc32c55f68f3b21068f",
+  "args": {
+    "arm_only": false,
+    "hold_s": 15.0,
+    "cpa_shadow": false,
+    "authorize": true,
+    "scenario": "rak_ops",
+    "coordination": "tactical",
+    "plan": "/home/tsega/skymind_plans/receipt_rak_ops.json",
+    "emergency": 10,
+    "virtual_traffic": false,
+    "vel_ff": false,
+    "allow_collision": false,
+    "priority": 1,
+    "log_dir": "/home/tsega/skymind_logs",
+    "run_label": ""
+  },
+  "config": {
+    "SCENARIO": "rak_ops",
+    "NOMINAL_START_NE": {
+      "1": [
+        0,
+        0
+      ],
+      "2": [
+        0,
+        8
+      ],
+      "3": [
+        0,
+        16
+      ],
+      "4": [
+        0,
+        24
+      ],
+      "5": [
+        0,
+        32
+      ],
+      "6": [
+        -8,
+        0
+      ],
+      "7": [
+        -8,
+        8
+      ],
+      "8": [
+        -8,
+        16
+      ],
+      "9": [
+        -8,
+        24
+      ],
+      "10": [
+        280,
+        100
+      ]
+    },
+    "INTERSECTION_NE": [
+      224.4,
+      568.4
+    ],
+    "ROUTES_NE": {
+      "1": [
+        [
+          0,
+          0
+        ],
+        [
+          292.0,
+          734.0
+        ]
+      ],
+      "2": [
+        [
+          0,
+          8
+        ],
+        [
+          -438.0,
+          484.0
+        ]
+      ],
+      "3": [
+        [
+          0,
+          16
+        ],
+        [
+          -238.0,
+          284.0
+        ]
+      ],
+      "4": [
+        [
+          0,
+          24
+        ],
+        [
+          -338.0,
+          134.0
+        ]
+      ],
+      "5": [
+        [
+          0,
+          32
+        ],
+        [
+          -338.0,
+          -216.0
+        ]
+      ],
+      "6": [
+        [
+          -8,
+          0
+        ],
+        [
+          -138.0,
+          634.0
+        ]
+      ],
+      "7": [
+        [
+          -8,
+          8
+        ],
+        [
+          132.0,
+          434.0
+        ]
+      ],
+      "8": [
+        [
+          -8,
+          16
+        ],
+        [
+          -588.0,
+          284.0
+        ]
+      ],
+      "9": [
+        [
+          -8,
+          24
+        ],
+        [
+          -738.0,
+          -16.0
+        ]
+      ],
+      "10": [
+        [
+          280,
+          100
+        ],
+        [
+          210.0,
+          690.0
+        ]
+      ]
+    },
+    "PRIORITY_UAV": 1,
+    "COORDINATION_MODE": "tactical",
+    "CRUISE_ALT_M": 3.0,
+    "CRUISE_SPEED_MS": 1.5,
+    "CONTROL_RATE_HZ": 10.0,
+    "STALE_POS_S": 1.0,
+    "CPA_HORIZON_S": 5.0,
+    "CPA_TRIGGER_DIST_M": 3.5,
+    "CPA_RELEASE_DIST_M": 4.5,
+    "CPA_RESUME_MARGIN_M": 1.0,
+    "CPA_RELEASE_DELAY_S": 2.0,
+    "CPA_RELEASE_MAX_CLOSING_MS": 0.05,
+    "CPA_MIN_CLOSING_SPEED_MS": 0.3,
+    "CPA_MAX_HOLD_S": 90.0,
+    "ZONE_RADIUS_M": 2.5,
+    "CLEAR_RADIUS_M": 3.5,
+    "CRITICAL_SEP_M": 1.0,
+    "HARD_SEP_M": 1.6,
+    "RELEASE_SEP_M": 2.6,
+    "GUARD_MIN_HOLD_S": 3.0,
+    "GUARD_MAX_TRIPS": 3,
+    "WP_ACCEPT_RADIUS_M": 0.6,
+    "CARROT_MAX_LEAD_M": 2.0,
+    "LEG_TIMEOUT_S": 60.0,
+    "TAC_OFFSET_M": 2.5,
+    "TAC_OFFSET_RATE_MS": 1.2,
+    "TAC_RETURN_RATE_MS": 0.6,
+    "TAC_MISS_MIN_M": 0.5,
+    "TAC_RELEASE_DIST_M": 5.0,
+    "TAC_RELEASE_DELAY_S": 1.0
+  },
+  "note": "All values in telemetry.csv/summary.json are measured by the controller from PX4 telemetry; they are not planned values."
+}

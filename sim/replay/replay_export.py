@@ -126,22 +126,31 @@ def main():
         ids = sorted(int(k) for k in sc["routes_ne"])
         tracks = {k: [] for k in ids}
         with open(os.path.join(run, "telemetry.csv")) as f:
-            for r in csv.DictReader(f):
-                t = float(r["t_s"])
-                for k in ids:
-                    n, e, h = r.get(f"uav{k}_n"), r.get(f"uav{k}_e"), r.get(f"uav{k}_alt")
-                    if n and e and h:
-                        lat, lon = ll(float(n), float(e))
-                        tracks[k].append([round(t, 2), lat, lon, round(float(h), 2)])
+            rows = list(csv.DictReader(f))
+        dt_est = float(rows[1]["t_s"]) - float(rows[0]["t_s"]) if len(rows) > 1 else 0.1
+        step = max(1, round(0.2 / max(1e-6, dt_est)))          # 5 Hz is plenty for the viewer
+        for r in rows[::step]:
+            t = float(r["t_s"])
+            for k in ids:
+                n, e, h = r.get(f"uav{k}_n"), r.get(f"uav{k}_e"), r.get(f"uav{k}_alt")
+                if n and e and h:
+                    lat, lon = ll(float(n), float(e))
+                    tracks[k].append([round(t, 2), lat, lon, round(float(h), 2)])
 
-    plan, planner = {}, None
+    plan, planner, plan_json = {}, None, None
     plan_path = rec.get("plan_receipt") if rec else meta["args"].get("plan")
-    if rec and plan_path and not os.path.isfile(plan_path):            # moved with the modelled flight (results/)
-        plan_path = os.path.join(os.path.dirname(os.path.abspath(os.path.expanduser(a.receipt))), os.path.basename(plan_path))
+    if plan_path and not os.path.isfile(plan_path):
+        for cand_dir in ([os.path.dirname(os.path.abspath(os.path.expanduser(a.receipt)))] if rec else []) + [
+            os.path.join(REPO, "results", scenario)
+        ]:
+            cand = os.path.join(cand_dir, os.path.basename(plan_path))
+            if os.path.isfile(cand):
+                plan_path = cand
+                break
     if plan_path and os.path.isfile(plan_path):
-        p = json.load(open(plan_path))
-        planner = p.get("planner")
-        for k, dr in p["drones"].items():
+        plan_json = json.load(open(plan_path))
+        planner = plan_json.get("planner")
+        for k, dr in plan_json["drones"].items():
             pts, last = [], None
             for row in dr["trajectory"]:
                 if last is None or math.dist(row[1:3], last) >= 2.0:        # thin to ~2 m steps
@@ -152,24 +161,46 @@ def main():
 
     pad_lat, pad_lon = ll(0.0, 0.0)
     out = dict(run_id=run_id, date=date, scenario=scenario, planner=planner, pad=[pad_lat, pad_lon],
-               source=(rec or {}).get("source", "PX4 SITL run"),
+               source=(rec or {}).get("source", "PX4 SITL + Gazebo run"),
                tracks={str(k): v for k, v in tracks.items() if v}, plan={str(k): v for k, v in plan.items()},
                avoiding=avoiding, emergency=(rec or {}).get("emergency") or (meta or {}).get("args", {}).get("emergency"))
+    route_t0 = 0.0
     if rec:
         out["events"] = rec.get("events", [])
-        m = rec.get("mission") or (json.load(open(plan_path)).get("mission") if plan_path and os.path.isfile(plan_path) else None)
-        if m:
-            out["mission"] = m
-            for r in m.get("stage1_requests", []):
-                r["destination_ll"] = list(ll(*r["destination_ne"]))
-            c = m.get("stage3_injected_conflict")
-            if c:
-                c["crossing_ll"] = list(ll(*c["crossing_ne"]))
     else:
         ev = os.path.join(run, "events.csv")
         if os.path.isfile(ev):
-            out["events"] = [[round(float(r["t_s"]), 1), r["kind"], f"{r.get('drone', '')}: {r.get('detail', '')}"]
-                             for r in csv.DictReader(open(ev)) if r["kind"].startswith(("TAC_", "CPA", "EMERG"))]
+            out["events"] = []
+            av_active = {}
+            for r in csv.DictReader(open(ev)):
+                t_ev = round(float(r["t_s"]), 1)
+                if r["kind"] == "STATE" and r.get("detail", "").endswith("-> ROUTE") and route_t0 == 0.0:
+                    route_t0 = t_ev
+                elif r["kind"].startswith(("TAC_", "CPA", "EMERG")):
+                    dr = r.get("drone", "")
+                    txt = r.get("detail", "") if dr in ("", "fleet") else f"{dr}: {r.get('detail', '')}"
+                    out["events"].append([t_ev, r["kind"], txt])
+                elif r["kind"] == "COORD" and r.get("drone", "").startswith("UAV "):
+                    k = r["drone"].split()[1]
+                    is_av = r.get("detail") in ("AVOIDING", "RETURNING")
+                    if is_av != av_active.get(k, False):
+                        avoiding.setdefault(k, []).append(t_ev)
+                        av_active[k] = is_av
+            for k, active in av_active.items():
+                if active:
+                    avoiding[k].append(round(float(rows[-1]["t_s"]), 1) if rows else route_t0)
+    m = (rec.get("mission") if rec else None) or (plan_json.get("mission") if plan_json else None)
+    if m:
+        import copy
+        m = copy.deepcopy(m)
+        for r in m.get("stage1_requests", []):
+            r["destination_ll"] = list(ll(*r["destination_ne"]))
+        c = m.get("stage3_injected_conflict")
+        if c:
+            c["crossing_ll"] = list(ll(*c["crossing_ne"]))
+            if not rec and c.get("launch_s") is not None and route_t0 > 0:
+                c["launch_s"] = round(c["launch_s"] + route_t0, 1)
+        out["mission"] = m
     if os.path.isfile(os.path.join(esp_dir, "espnow_tx.csv")):
         out["espnow"] = espnow_streams(esp_dir, ll)
     json.dump(out, open(a.out, "w"), separators=(",", ":"))

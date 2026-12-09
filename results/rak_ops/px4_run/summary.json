@@ -1,0 +1,139 @@
+{
+  "summary_schema": 2,
+  "measured": true,
+  "completed_normally": false,
+  "controller_faults": 0,
+  "controller_fault_log": [],
+  "emergency": false,
+  "emergency_reason": "",
+  "plan_tracking": {
+    "planner": "d4orm",
+    "authorisation_id": "SKM-b609be650550",
+    "UAV 1": {
+      "samples": 3713,
+      "mean_m": 0.326,
+      "p95_m": 0.661,
+      "max_m": 1.613
+    },
+    "UAV 2": {
+      "samples": 3713,
+      "mean_m": 0.284,
+      "p95_m": 0.606,
+      "max_m": 1.587
+    },
+    "UAV 3": {
+      "samples": 3713,
+      "mean_m": 0.151,
+      "p95_m": 0.497,
+      "max_m": 1.89
+    },
+    "UAV 4": {
+      "samples": 3713,
+      "mean_m": 0.159,
+      "p95_m": 0.545,
+      "max_m": 1.836
+    },
+    "UAV 5": {
+      "samples": 3713,
+      "mean_m": 0.181,
+      "p95_m": 0.579,
+      "max_m": 1.852
+    },
+    "UAV 6": {
+      "samples": 3713,
+      "mean_m": 0.251,
+      "p95_m": 0.554,
+      "max_m": 1.576
+    },
+    "UAV 7": {
+      "samples": 3713,
+      "mean_m": 0.196,
+      "p95_m": 0.579,
+      "max_m": 1.813
+    },
+    "UAV 8": {
+      "samples": 3713,
+      "mean_m": 0.249,
+      "p95_m": 0.577,
+      "max_m": 1.982
+    },
+    "UAV 9": {
+      "samples": 3713,
+      "mean_m": 0.266,
+      "p95_m": 0.559,
+      "max_m": 1.393
+    },
+    "UAV 10": {
+      "samples": 3713,
+      "mean_m": 0.132,
+      "p95_m": 0.258,
+      "max_m": 0.747
+    }
+  },
+  "tactical_avoidance_trips": 7,
+  "final_state": "FAILED",
+  "exit_code": 1,
+  "mission_completed": false,
+  "routes_completed": [
+    true,
+    true,
+    true,
+    true,
+    true,
+    true,
+    true,
+    true,
+    true,
+    true
+  ],
+  "landed_confirmed": [
+    false,
+    false,
+    false,
+    false,
+    false,
+    false,
+    false,
+    false,
+    false,
+    false
+  ],
+  "min_sep_airborne_m": 3.847,
+  "min_sep_airborne_at_s": 267.1,
+  "min_sep_airborne_state": "ROUTE",
+  "min_sep_airborne_horizontal_m": 3.846,
+  "first_conflict_prediction": null,
+  "detection_lead_time_to_min_sep_s": null,
+  "cpa_holds": [],
+  "cpa_trips": 0,
+  "cpa_invalid_ticks": 0,
+  "guard_trips": 0,
+  "guard_would_trip_baseline": 0,
+  "route_phase_s": 373.4,
+  "run_duration_s": 487.01,
+  "max_position_age_in_flight_s": [
+    0.031,
+    0.033,
+    0.039,
+    0.036,
+    0.032,
+    0.036,
+    0.039,
+    0.03,
+    0.03,
+    0.033
+  ],
+  "event_counts": {
+    "COORD": 75,
+    "LANDED_FLAG": 40,
+    "NAV_STATE": 58,
+    "STATE": 7,
+    "AUTHORISED": 1,
+    "CMD_ACK": 40,
+    "GROUND_REF": 10,
+    "ARMED": 10,
+    "TAC_AVOID": 7,
+    "TAC_RESOLVED": 7
+  },
+  "telemetry_rows": 4868
+}
