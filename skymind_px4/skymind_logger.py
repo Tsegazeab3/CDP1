@@ -91,7 +91,7 @@ class RunLogger:
         self.route_t = [None, None]
         self.final_state = None
         self.rows = 0
-        self.max_pos_age = [0.0] * 8          # up to 8 drones; the summary reports the first N
+        self.max_pos_age = [0.0] * 10         # up to 10 drones (UAV_NS_ALL); the summary reports the first N
         self.exceptions = 0
         self._closed = False
 

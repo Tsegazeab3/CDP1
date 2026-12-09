@@ -1,0 +1,433 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>SkyMind replay</title>
+<!-- Replays a SkyMind flight over the real place: Google Photorealistic 3D Tiles (with a Google Maps API key)
+     or Esri satellite imagery (without), plus the ESP-NOW data streams (sim/espnow_emulator.py).
+     Data: replay.json from replay_export.py. Serve this folder over http:
+     python3 -m http.server 8000 -d sim/replay   then open http://localhost:8000 -->
+<script src="https://cdn.jsdelivr.net/npm/cesium@1.124.0/Build/Cesium/Cesium.js"></script>
+<link href="https://cdn.jsdelivr.net/npm/cesium@1.124.0/Build/Cesium/Widgets/widgets.css" rel="stylesheet">
+<style>
+  html, body, #map { margin: 0; width: 100%; height: 100%; overflow: hidden; font-family: system-ui, sans-serif; }
+  .box { position: absolute; z-index: 10; background: rgba(20, 22, 26, 0.88); color: #eee; border-radius: 6px;
+         font-size: 12.5px; line-height: 1.4; }
+  #panel { top: 10px; left: 10px; padding: 10px 12px; max-width: 340px; max-height: calc(100% - 150px); overflow: auto; }
+  #panel input { width: 200px; font-size: 12px; }
+  button { font-size: 12px; cursor: pointer; }
+  #status { margin-top: 6px; color: #bbb; }
+  #tiles { color: #8fd18f; }
+  .lg { cursor: pointer; white-space: nowrap; }
+  .lg:hover, .stage:hover { text-decoration: underline; }
+  .sw { display: inline-block; width: 10px; height: 10px; border-radius: 50%; margin-right: 4px; vertical-align: -1px; }
+  h4 { margin: 8px 0 3px; font-size: 12.5px; color: #9cc8ff; }
+  .stage { cursor: pointer; margin: 2px 0; }
+  .stage.on { color: #ffd84d; }
+  .dim { color: #999; }
+  #banner { top: 10px; left: 50%; transform: translateX(-50%); padding: 6px 14px; font-size: 14px; font-weight: 600;
+            display: none; background: rgba(170, 30, 30, 0.92); }
+  #net { top: 10px; right: 10px; width: 400px; max-height: calc(100% - 150px); overflow: auto; padding: 10px 12px; }
+  #net table { border-collapse: collapse; width: 100%; }
+  #net td { padding: 1px 4px; vertical-align: top; }
+  .kpi { display: grid; grid-template-columns: repeat(3, 1fr); gap: 4px; margin: 4px 0 6px; }
+  .kpi div { background: rgba(255, 255, 255, 0.06); border-radius: 4px; padding: 3px 6px; }
+  .kpi b { display: block; font-size: 15px; color: #fff; }
+  .kpi span { color: #aaa; font-size: 11px; }
+  #chart { width: 100%; height: 90px; cursor: pointer; display: block; }
+  #log { font-family: ui-monospace, monospace; font-size: 11px; white-space: pre; line-height: 1.35; }
+  #hex { font-family: ui-monospace, monospace; font-size: 10.5px; word-break: break-all; color: #ccc; }
+  .ok { color: #5fd35f; } .bad { color: #ff6b6b; } .warn { color: #ffb347; } .hl { color: #ffd84d; }
+  select { font-size: 12px; }
+</style>
+</head>
+<body>
+<div id="map"></div>
+<div id="banner" class="box"></div>
+<div id="panel" class="box">
+  <b id="title">SkyMind replay</b>
+  <div id="source" class="dim"></div>
+  <div id="keyrow">Google Maps API key (for 3D city):<br>
+    <input id="key" type="password" placeholder="paste key, or leave empty for satellite only">
+    <button id="use">Load</button></div>
+  <div id="legend"></div>
+  <div><button id="home">Back to the drones</button> <span class="dim">(or click a drone name)</span></div>
+  <div id="stages"></div>
+  <div id="events"></div>
+  <div id="status">loading...</div>
+  <div id="tiles"></div>
+</div>
+<div id="net" class="box" style="display:none">
+  <b>ESP-NOW data streams</b> <span class="dim">(model, not measured)</span>
+  <label style="float:right"><input type="checkbox" id="showLinks" checked> links</label>
+  <div class="kpi">
+    <div><b id="kFrames">-</b><span>frames / s</span></div>
+    <div><b id="kUse">-</b><span>channel use</span></div>
+    <div><b id="kDel">-</b><span>delivered (&le;120 m)</span></div>
+    <div><b id="kLat">-</b><span>latency p95</span></div>
+    <div><b id="kHi">-</b><span>drones at 20 Hz</span></div>
+    <div><b id="kT">-</b><span>mission time</span></div>
+  </div>
+  <canvas id="chart" title="click to jump"></canvas>
+  <div class="dim" style="font-size:11px"><span style="color:#5aa9ff">&#9632;</span> channel use (0-100 %)
+    &nbsp;<span style="color:#ffb347">&#9632;</span> latency p95 (0-10 ms) &nbsp;<span style="color:#ff6b6b">|</span> avoidance</div>
+  <h4>Messages <span class="dim" style="font-weight:normal">(last frames on the channel)</span></h4>
+  <div id="log"></div>
+  <h4>Drone <select id="sel"></select> &mdash; its last message, decoded (40 B)</h4>
+  <table id="msg"></table>
+  <div id="hex"></div>
+  <h4>What it hears <span class="dim" style="font-weight:normal">(age of the newest message from each neighbour)</span></h4>
+  <table id="hear"></table>
+  <div id="sum" class="dim" style="margin-top:6px"></div>
+</div>
+<script>
+const COLOURS = ["#1f78f2", "#f2731a", "#26b34d", "#bf33bf", "#e6cc1a", "#1abfcc", "#e6194b", "#8c564b", "#7f7f7f", "#9edae5"];
+const colourOf = (k) => COLOURS[(k - 1) % COLOURS.length];
+// Cesium's sample quadcopter (propellers spin: runAnimations)
+const DRONE_MODEL = "https://cdn.jsdelivr.net/gh/CesiumGS/cesium@1.124/Apps/SampleData/models/CesiumDrone/CesiumDrone.glb";
+const DRONE_SCALE = 0.7 / 4.67;     // model span 4.67 m -> x500 span ~0.7 m
+const LINK_WINDOW = 0.15;           // s of channel traffic drawn as lines
+const params = new URLSearchParams(location.search);
+const $ = (id) => document.getElementById(id);
+const status = (s) => $("status").textContent = s;
+const keyInput = $("key");
+keyInput.value = params.get("key") || localStorage.getItem("skymindGoogleKey") || "";
+$("use").onclick = () => { localStorage.setItem("skymindGoogleKey", keyInput.value.trim()); location.reload(); };
+
+// the 40-byte state message: <IiiihhhIHBBBB + 8-byte HMAC tag (sim/espnow_emulator.py pack())
+function decode(hex) {
+  const b = new Uint8Array(hex.match(/../g).map((h) => parseInt(h, 16)));
+  const v = new DataView(b.buffer);
+  const flags = v.getUint8(28);
+  return { id: v.getUint32(0, true), lat: v.getInt32(4, true) / 1e7, lon: v.getInt32(8, true) / 1e7,
+    alt: v.getInt32(12, true) / 1000, vn: v.getInt16(16, true) / 100, ve: v.getInt16(18, true) / 100,
+    vd: v.getInt16(20, true) / 100, tow: v.getUint32(22, true), seq: v.getUint16(26, true), flags,
+    recip: v.getUint8(29), sigma: v.getUint8(30) / 10, keyNo: v.getUint8(31), tag: hex.slice(64), body: hex.slice(0, 64) };
+}
+
+async function main() {
+  const data = await (await fetch(params.get("data") || "replay.json")).json();
+  const key = keyInput.value.trim();
+  const esri = new Cesium.UrlTemplateImageryProvider({
+    url: "https://services.arcgisonline.com/arcgis/rest/services/World_Imagery/MapServer/tile/{z}/{y}/{x}",
+    credit: "Esri World Imagery", maximumLevel: 19 });
+  const viewer = new Cesium.Viewer("map", {
+    baseLayer: new Cesium.ImageryLayer(esri), baseLayerPicker: false, geocoder: false, homeButton: false,
+    sceneModePicker: false, navigationHelpButton: false, infoBox: false, selectionIndicator: false,
+    shouldAnimate: true });
+
+  let tileset = null, mapNote = "satellite imagery only (no 3D city without a key)";
+  if (key) {
+    try {
+      Cesium.GoogleMaps.defaultApiKey = key;
+      tileset = await Cesium.createGooglePhotorealistic3DTileset();
+      viewer.scene.primitives.add(tileset);
+      viewer.scene.globe.show = false;            // the tiles include the ground
+      mapNote = "Google 3D city";
+      tileset.loadProgress.addEventListener((pending, processing) => {
+        $("tiles").textContent = pending + processing > 0 ? `loading city tiles... ${pending + processing} left` : "";
+      });
+    } catch (e) {
+      tileset = null;
+      mapNote = "Google 3D city FAILED: " + e.message +
+        (location.hostname !== "localhost" ? " (open the page as http://localhost:8000 - the key allows only that)" : "") +
+        " - showing satellite imagery";
+    }
+  }
+
+  const [padLat, padLon] = data.pad;
+  // Replay at local midday on the run's date (the clock sets the sun: "now" in the evening made the scene dark)
+  const day = data.date || (data.run_id.slice(0, 4) + "-" + data.run_id.slice(4, 6) + "-" + data.run_id.slice(6, 8));
+  const t0 = Cesium.JulianDate.addHours(Cesium.JulianDate.fromIso8601(day + "T12:00:00Z"), -padLon / 15,
+                                        new Cesium.JulianDate());
+  const toJ = (t) => Cesium.JulianDate.addSeconds(t0, t, new Cesium.JulianDate());
+  const nowS = () => Cesium.JulianDate.secondsDifference(viewer.clock.currentTime, t0);
+  const drones = {};                  // UAV number -> its position over time
+  let tMin = Infinity, tMax = -Infinity;
+  const emergency = data.emergency ? String(data.emergency) : null;
+
+  // is drone k in a tactical manoeuvre at time t? (avoiding: toggle times from the export)
+  const avoidingAt = (k, t) => {
+    const tg = (data.avoiding || {})[k]; if (!tg) return false;
+    let n = 0; for (const x of tg) { if (x <= t) n++; else break; } return n % 2 === 1;
+  };
+
+  // Drones, trails, plans and mission markers; heights are metres above drone 1's pad, whose ground height
+  // (`ground`) is measured from the 3D tiles once they have loaded - until then 0, then everything is redrawn.
+  function build(ground) {
+    viewer.entities.removeAll();
+    const legend = [];
+    for (const [k, pts] of Object.entries(data.tracks)) {
+      const colour = Cesium.Color.fromCssColorString(colourOf(k));
+      const pos = new Cesium.SampledPositionProperty();
+      const att = new Cesium.SampledProperty(Cesium.Quaternion);
+      let heading = 0, prev = null;
+      for (const [t, lat, lon, h] of pts) {
+        const when = toJ(t);
+        const p = Cesium.Cartesian3.fromDegrees(lon, lat, ground + Math.max(h, 0) + 0.3);
+        pos.addSample(when, p);
+        if (prev) {     // face the direction of travel; keep the last heading while hovering, taking off or landing
+          const dn = (lat - prev[0]) * 111320, de = (lon - prev[1]) * 111320 * Math.cos(Cesium.Math.toRadians(lat));
+          if (Math.hypot(dn, de) > 0.03) heading = Math.atan2(de, dn);
+        }
+        prev = [lat, lon];
+        att.addSample(when, Cesium.Transforms.headingPitchRollQuaternion(p,
+          new Cesium.HeadingPitchRoll(heading - Math.PI / 2, 0, 0)));      // the model's nose points along +x
+        tMin = Math.min(tMin, t); tMax = Math.max(tMax, t);
+      }
+      drones[k] = pos;
+      const name = "UAV " + k + (k === emergency ? " (EMERGENCY)" : "");
+      viewer.entities.add({
+        position: pos, orientation: att,
+        model: { uri: DRONE_MODEL, scale: DRONE_SCALE, runAnimations: true, silhouetteColor: colour, silhouetteSize: 1,
+                 distanceDisplayCondition: new Cesium.DistanceDisplayCondition(0, 60) },
+        point: { pixelSize: k === emergency ? 11 : 8, color: colour,
+                 outlineColor: k === emergency ? Cesium.Color.RED : Cesium.Color.WHITE, outlineWidth: k === emergency ? 3 : 1,
+                 distanceDisplayCondition: new Cesium.DistanceDisplayCondition(60, Number.POSITIVE_INFINITY) },
+        label: { text: new Cesium.CallbackProperty(() => name + (avoidingAt(k, nowS()) ? " - AVOIDING" : ""), false),
+                 font: "13px sans-serif", fillColor: colour, outlineColor: Cesium.Color.BLACK,
+                 outlineWidth: 3, style: Cesium.LabelStyle.FILL_AND_OUTLINE, pixelOffset: new Cesium.Cartesian2(0, -34),
+                 disableDepthTestDistance: Number.POSITIVE_INFINITY },
+        path: { leadTime: 0, trailTime: 1e6, width: 3, material: colour },
+      });
+      const plan = data.plan[k];
+      if (plan) {
+        viewer.entities.add({ polyline: {
+          positions: plan.map(([lat, lon, h]) => Cesium.Cartesian3.fromDegrees(lon, lat, ground + h)),
+          width: 2, material: new Cesium.PolylineDashMaterialProperty({ color: colour.withAlpha(0.7) }) } });
+      }
+      legend.push(`<span class="lg" data-k="${k}"><span class="sw" style="background:${colourOf(k)}"></span>${name}</span>`);
+    }
+    // mission markers: destinations with their payloads, and the injected conflict point
+    const m = data.mission;
+    if (m) {
+      for (const r of m.stage1_requests || []) {
+        if (!r.destination_ll) continue;
+        viewer.entities.add({ position: Cesium.Cartesian3.fromDegrees(r.destination_ll[1], r.destination_ll[0], ground + 2),
+          point: { pixelSize: 7, color: Cesium.Color.fromCssColorString(colourOf(r.drone)).withAlpha(0.6),
+                   outlineColor: Cesium.Color.BLACK, outlineWidth: 1, disableDepthTestDistance: Number.POSITIVE_INFINITY },
+          label: { text: `UAV ${r.drone}: ${r.payload}`, font: "11px sans-serif", fillColor: Cesium.Color.WHITE,
+                   outlineColor: Cesium.Color.BLACK, outlineWidth: 3, style: Cesium.LabelStyle.FILL_AND_OUTLINE,
+                   pixelOffset: new Cesium.Cartesian2(0, 14), disableDepthTestDistance: Number.POSITIVE_INFINITY,
+                   distanceDisplayCondition: new Cesium.DistanceDisplayCondition(0, 900) } });
+      }
+      const c = m.stage3_injected_conflict;
+      if (c && c.crossing_ll) {
+        viewer.entities.add({ position: Cesium.Cartesian3.fromDegrees(c.crossing_ll[1], c.crossing_ll[0], ground + c.level_m),
+          ellipsoid: { radii: new Cesium.Cartesian3(3, 3, 3), material: Cesium.Color.RED.withAlpha(0.18),
+                       outline: true, outlineColor: Cesium.Color.RED.withAlpha(0.6) },
+          label: { text: `planned conflict: UAV ${c.partner_drone} x UAV ${c.emergency_drone}, ${c.planned_min_distance_m} m`,
+                   font: "12px sans-serif", fillColor: Cesium.Color.fromCssColorString("#ff8080"),
+                   outlineColor: Cesium.Color.BLACK, outlineWidth: 3, style: Cesium.LabelStyle.FILL_AND_OUTLINE,
+                   pixelOffset: new Cesium.Cartesian2(0, 28), disableDepthTestDistance: Number.POSITIVE_INFINITY } });
+      }
+    }
+    $("legend").innerHTML = legend.join(" &nbsp;") +
+      (Object.keys(data.plan).length ? "<br><span class='dim'>dashed: planned path" + (data.planner ? ` (${data.planner})` : "") + "</span>" : "");
+    for (const el of document.querySelectorAll(".lg")) el.onclick = () => { goTo([el.dataset.k]); setSel(el.dataset.k); };
+  }
+
+  // fly the camera to the drones (all, or some) where they are at the current replay time, looking north and down
+  function goTo(keys, instant = false) {
+    const pts = keys.map((k) => drones[k] && drones[k].getValue(viewer.clock.currentTime)).filter(Boolean);
+    if (!pts.length) return;
+    const sphere = Cesium.BoundingSphere.fromPoints(pts);
+    const range = Math.max(keys.length > 1 ? 45 : 12, sphere.radius * 2.5);
+    const offset = new Cesium.HeadingPitchRange(0, Cesium.Math.toRadians(-25), range);
+    if (instant) {
+      viewer.camera.viewBoundingSphere(sphere, offset);
+      viewer.camera.lookAtTransform(Cesium.Matrix4.IDENTITY);    // keep normal mouse control afterwards
+    } else {
+      viewer.camera.flyToBoundingSphere(sphere, { offset, duration: 1.5 });
+    }
+  }
+  const seek = (t, keys) => {
+    viewer.clock.currentTime = toJ(Math.min(Math.max(t, tMin), tMax));
+    if (keys) setTimeout(() => goTo(keys), 50);
+  };
+  $("home").onclick = () => goTo(Object.keys(drones));
+
+  build(0);
+  $("title").textContent = data.mission ? data.mission.name : `${data.scenario} - ${data.run_id}`;
+  $("source").textContent = `${data.run_id} - ${data.source || ""}`;
+  const c = viewer.clock;
+  c.startTime = toJ(tMin); c.stopTime = toJ(tMax);
+  c.currentTime = c.startTime.clone();
+  c.clockRange = Cesium.ClockRange.LOOP_STOP;
+  c.multiplier = 1;
+  viewer.timeline.zoomTo(c.startTime, c.stopTime);
+  goTo(Object.keys(drones), true);
+
+  // ---------------------------------------------------------------- mission stages and events (left panel)
+  const ev = data.events || [];
+  const avoidT = ev.filter((e) => /AVOID/.test(e[1])).map((e) => e[0]);
+  const resolvedT = ev.filter((e) => /RESOLVED/.test(e[1])).map((e) => e[0]);
+  const stages = [];
+  if (data.mission) {
+    const m = data.mission, s2 = m.stage2_strategic || {}, s3 = m.stage3_injected_conflict || {};
+    const all = Object.keys(drones);
+    stages.push([0, `1 Requests: ${(m.stage1_requests || []).length} flights requested`, all, Infinity]);
+    stages.push([0, `2 Strategic plan (${s2.planner || "?"}): ${(s2.drones || []).length} drones, ` +
+                    `${s2.conflict_count} conflicts, min ${s2.min_separation_m} m`, all, Infinity]);
+    if (s3.launch_s != null) stages.push([s3.launch_s, `3a Emergency UAV ${s3.emergency_drone} launches, ` +
+                    `no strategic slot (t ${s3.launch_s} s)`, [String(s3.emergency_drone)], 5]);
+    if (avoidT.length) stages.push([avoidT[0] - 4, `3b Conflict with UAV ${s3.partner_drone}: tactical avoidance ` +
+                    `(t ${avoidT[0]}-${resolvedT[0] ?? "?"} s)`, [String(s3.partner_drone), String(s3.emergency_drone)], 18]);
+    stages.push([tMax - 20, "4 Arrival: every drone at its destination", all, Infinity]);
+  }
+  $("stages").innerHTML = stages.length ? "<h4>Mission stages (click to jump)</h4>" +
+    stages.map((s, i) => `<div class="stage" data-i="${i}">${s[1]}</div>`).join("") : "";
+  for (const el of document.querySelectorAll(".stage")) {
+    const s = stages[el.dataset.i];
+    el.onclick = () => seek(s[0], s[2]);
+  }
+  $("events").innerHTML = ev.length ? "<h4>Tactical events</h4>" + ev.slice(0, 12).map((e) =>
+    `<div class="stage" data-t="${e[0]}"><span class="${/RESOLVED/.test(e[1]) ? "ok" : "bad"}">t ${e[0]} ${e[1]}</span> ` +
+    `<span class="dim">${e[2]}</span></div>`).join("") : "";
+  for (const el of document.querySelectorAll("#events .stage")) el.onclick = () => seek(+el.dataset.t - 3);
+
+  // ---------------------------------------------------------------- ESP-NOW streams (right panel + link lines)
+  const esp = data.espnow;
+  const links = viewer.scene.primitives.add(new Cesium.PolylineCollection());
+  let sel = emergency || Object.keys(drones)[0];
+  function setSel(k) { sel = String(k); $("sel").value = sel; }
+  if (esp) {
+    $("net").style.display = "block";
+    const F = esp.frames.sort((a, b) => a[0] - b[0]);
+    const FT = F.map((f) => f[0]);
+    const TS = esp.timeseries;
+    const lower = (t) => { let lo = 0, hi = FT.length; while (lo < hi) { const m = (lo + hi) >> 1; if (FT[m] < t) lo = m + 1; else hi = m; } return lo; };
+    $("sel").innerHTML = Object.keys(drones).map((k) => `<option value="${k}">UAV ${k}</option>`).join("");
+    $("sel").value = sel;
+    $("sel").onchange = (e) => { sel = e.target.value; };
+    const sm = esp.summary;
+    $("sum").innerHTML = `Whole flight: ${sm.frames_sent} frames, delivery within 55 m ` +
+      `${(100 * sm.delivery_ratio_within_55m).toFixed(1)} %, latency p50/p95/max ${sm.latency_ms.p50}/${sm.latency_ms.p95}/` +
+      `${sm.latency_ms.max} ms, ${sm.frames_collided} collisions, airtime ${sm.airtime_us} us per frame. ` +
+      `Model: 1 Mbps, 95 % delivery at 55 m, 20 Hz within ${sm.model.alert_range_m} m else 1 Hz.`;
+
+    // chart: channel use and latency p95 per second over the whole flight
+    const cv = $("chart"), ctx = cv.getContext("2d");
+    const base = document.createElement("canvas");
+    function drawBase() {
+      cv.width = cv.clientWidth * devicePixelRatio; cv.height = cv.clientHeight * devicePixelRatio;
+      base.width = cv.width; base.height = cv.height;
+      const g = base.getContext("2d"), W = base.width, H = base.height, x = (t) => (t - tMin) / (tMax - tMin) * W;
+      g.fillStyle = "rgba(255,255,255,0.04)"; g.fillRect(0, 0, W, H);
+      g.fillStyle = "rgba(255,107,107,0.25)";
+      avoidT.forEach((a, i) => { const b = resolvedT[i] ?? a + 1; g.fillRect(x(a), 0, Math.max(2, x(b) - x(a)), H); });
+      const line = (col, idx, scale) => { g.strokeStyle = col; g.lineWidth = 1.5 * devicePixelRatio; g.beginPath();
+        TS.forEach((r, i) => { const px = x(r[0] + 0.5), py = H - Math.min(1, r[idx] / scale) * (H - 4) - 2;
+          i ? g.lineTo(px, py) : g.moveTo(px, py); }); g.stroke(); };
+      line("#5aa9ff", 2, 1); line("#ffb347", 4, 10);
+    }
+    drawBase(); addEventListener("resize", drawBase);
+    cv.onclick = (e) => seek(tMin + e.offsetX / cv.clientWidth * (tMax - tMin));
+
+    const tmp = new Cesium.Cartesian3();
+    const posAt = (k) => drones[k] && drones[k].getValue(viewer.clock.currentTime);
+    viewer.scene.preRender.addEventListener(() => {
+      links.removeAll();
+      if (!$("showLinks").checked) return;
+      const t = nowS();
+      for (let i = lower(t - LINK_WINDOW); i < F.length && FT[i] <= t; i++) {
+        const [, src, , , ok, , lost] = F[i];
+        const a = posAt(String(src)); if (!a) continue;
+        const fade = 1 - (t - FT[i]) / LINK_WINDOW;
+        for (const d of ok) { const b = posAt(String(d)); if (b) links.add({ positions: [a, b], width: 2,
+          material: Cesium.Material.fromType("Color", { color: Cesium.Color.LIME.withAlpha(0.25 + 0.6 * fade) }) }); }
+        for (const [d, why] of lost) { const b = posAt(String(d)); if (b) links.add({ positions: [a, b], width: 2,
+          material: Cesium.Material.fromType("Color", { color: (why === "c" ? Cesium.Color.ORANGE : Cesium.Color.RED).withAlpha(0.3 + 0.6 * fade) }) }); }
+      }
+    });
+
+    let lastUi = 0;
+    viewer.clock.onTick.addEventListener(() => {
+      const now = performance.now(); if (now - lastUi < 100) return; lastUi = now;
+      const t = nowS(), W = cv.width, H = cv.height;
+      // KPIs for the current second
+      const r = TS[Math.min(TS.length - 1, Math.max(0, Math.floor(t - TS[0][0])))];
+      $("kFrames").textContent = r[1]; $("kUse").textContent = (100 * r[2]).toFixed(1) + " %";
+      const sec = F.slice(lower(t - 1), lower(t));
+      const nOk = sec.reduce((a, f) => a + f[4].length, 0), nAll = nOk + sec.reduce((a, f) => a + f[6].length, 0);
+      $("kDel").textContent = nAll ? (100 * nOk / nAll).toFixed(1) + " %" : "-"; $("kLat").textContent = r[4].toFixed(2) + " ms";
+      $("kHi").textContent = new Set(sec.filter((f) => f[3] >= 20).map((f) => f[1])).size;
+      $("kT").textContent = t.toFixed(1) + " s";
+      ctx.clearRect(0, 0, W, H); ctx.drawImage(base, 0, 0);
+      const cx = (t - tMin) / (tMax - tMin) * W;
+      ctx.strokeStyle = "#fff"; ctx.lineWidth = devicePixelRatio; ctx.beginPath(); ctx.moveTo(cx, 0); ctx.lineTo(cx, H); ctx.stroke();
+      // banner during avoidance
+      const active = avoidT.findIndex((a, i) => t >= a && t <= (resolvedT[i] ?? a + 10));
+      const b = $("banner");
+      if (active >= 0) { b.style.display = "block"; b.textContent = "TACTICAL AVOIDANCE: " + ev.filter((e) => /AVOID/.test(e[1]))[active][2]; }
+      else b.style.display = "none";
+      // message log: last frames up to now
+      const end = lower(t + 1e-9), rows = [];
+      for (let i = end - 1; i >= Math.max(0, end - 12); i--) {
+        const [ft, src, seq, rate, ok, lat, lost, col] = F[i];
+        const okTxt = ok.map((d, j) => `${d}(${lat[j].toFixed(1)})`).join(" ");
+        const lostTxt = lost.map(([d, w]) => d + (w === "c" ? "c" : "")).join(" ");
+        rows.push(`<span class="${String(src) === emergency ? "hl" : ""}">${ft.toFixed(3).padStart(8)} UAV${String(src).padEnd(2)}` +
+          ` #${String(seq).padEnd(5)} ${String(rate).padStart(2)}Hz</span> ` +
+          (col ? `<span class="warn">COLLISION</span> ` : "") +
+          (okTxt ? `<span class="ok">&rarr;${okTxt}</span> ` : "") + (lostTxt ? `<span class="bad">x${lostTxt}</span>` : ""));
+      }
+      $("log").innerHTML = rows.join("\n") + "\n<span class='dim'>&rarr;receiver(latency ms) &nbsp;x lost (c = collision)</span>";
+      // selected drone: its last message, decoded
+      let last = null;
+      for (let i = end - 1; i >= Math.max(0, end - 4000); i--) if (String(F[i][1]) === sel) { last = F[i]; break; }
+      if (last) {
+        const m = decode(last[8]);
+        const fl = [m.flags & 1 ? "<span class='bad'>EMERGENCY</span>" : null, m.flags & 2 ? "<span class='warn'>AVOIDING</span>" : null,
+                    m.flags & 4 ? "airborne" : null].filter(Boolean).join(", ") || "-";
+        $("msg").innerHTML = [
+          ["id / seq", `${m.id} / ${m.seq}`, "sent", `t ${last[0].toFixed(3)} s (${last[3]} Hz)`],
+          ["lat", m.lat.toFixed(7), "lon", m.lon.toFixed(7)],
+          ["alt", m.alt.toFixed(2) + " m", "sigma", m.sigma.toFixed(1) + " m"],
+          ["vN / vE", `${m.vn.toFixed(2)} / ${m.ve.toFixed(2)} m/s`, "vD", m.vd.toFixed(2) + " m/s"],
+          ["GNSS ToW", (m.tow / 1000).toFixed(3) + " s", "reciprocity", m.recip === 0 ? "0 (yields nothing)" : m.recip],
+          ["flags", fl, "key no.", m.keyNo]].map((r) => `<tr><td class="dim">${r[0]}</td><td>${r[1]}</td><td class="dim">${r[2]}</td><td>${r[3]}</td></tr>`).join("");
+        $("hex").innerHTML = m.body.replace(/(..)/g, "$1 ") + `<span class="hl">${m.tag.replace(/(..)/g, "$1 ")}</span> <span class="dim">(yellow: HMAC-SHA256 tag)</span>`;
+      }
+      // what the selected drone hears: newest delivered message from each neighbour within 120 m
+      const me = posAt(sel), hear = [];
+      if (me) {
+        for (const k of Object.keys(drones)) {
+          if (k === sel) continue;
+          const p = posAt(k); if (!p) continue;
+          const dist = Cesium.Cartesian3.distance(me, p); if (dist > 120) continue;
+          let age = null;
+          for (let i = end - 1; i >= 0 && FT[i] > t - 3; i--) {
+            if (String(F[i][1]) === k && F[i][4].includes(+sel)) { age = (t - FT[i]) * 1000; break; }
+          }
+          hear.push([dist, k, age]);
+        }
+      }
+      hear.sort((a, b) => a[0] - b[0]);
+      $("hear").innerHTML = hear.length ? hear.map(([d, k, age]) =>
+        `<tr><td><span class="sw" style="background:${colourOf(k)}"></span>UAV ${k}</td><td>${d.toFixed(1)} m</td>` +
+        `<td class="${age == null ? "bad" : age > 200 ? "warn" : "ok"}">${age == null ? "nothing for 3 s" : age.toFixed(0) + " ms old"}</td></tr>`).join("")
+        : "<tr><td class='dim'>no drone within 120 m</td></tr>";
+    });
+  }
+
+  if (!tileset) { status(mapNote); return; }
+  // measure the ground at the pad in the background (needs the detailed tiles there), then redraw at that height
+  status(mapNote + " - measuring ground height at the hub...");
+  try {
+    const [g] = await viewer.scene.sampleHeightMostDetailed([Cesium.Cartographic.fromDegrees(padLon, padLat)]);
+    if (g && Number.isFinite(g.height)) {
+      build(g.height);
+      goTo(Object.keys(drones));
+      status(`${mapNote} (ground at hub ${g.height.toFixed(1)} m)`);
+    } else {
+      status(mapNote + " - could not measure the ground: drones may sit too low or high");
+    }
+  } catch (e) {
+    status(mapNote + " - could not measure the ground (" + e.message + ")");
+  }
+}
+main().catch((e) => { status("error: " + e.message); console.error(e); });
+</script>
+</body>
+</html>

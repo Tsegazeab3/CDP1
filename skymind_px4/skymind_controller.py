@@ -70,7 +70,7 @@ UAV1_NS = "/fmu"
 UAV2_NS = "/uav_1/fmu"
 SYS_ID_1 = 1
 SYS_ID_2 = 2
-UAV_NS_ALL = (UAV1_NS, UAV2_NS) + tuple(f"/uav_{i}/fmu" for i in range(2, 8))   # PX4 instances 0..7 (PX4_UXRCE_DDS_NS uav_<i>)
+UAV_NS_ALL = (UAV1_NS, UAV2_NS) + tuple(f"/uav_{i}/fmu" for i in range(2, 10))   # PX4 instances 0..9 (PX4_UXRCE_DDS_NS uav_<i>)
 N_UAVS = 2                                                  # from the scenario (len(routes_ne)); > 2: tactical/none only
 TOPIC_LOCAL_POSITION = "vehicle_local_position_v1"   # <ns>/out/<name>
 TOPIC_STATUS = "vehicle_status_v5"                   # <ns>/out/<name>
@@ -163,6 +163,36 @@ SCENARIOS = {
             2: [(2.0, 8.0), (5.0, 5.0), (8.0, 2.0)],
         },
     ),
+    "ring10": dict(   # 10 drones on a 15 m vertiport ring, each to a different pad (like sim3d_server.py; seed 160)
+        gz_pose_uav2="-8.82,2.86",
+        gz_extra_poses="-14.27,10.36;-14.27,19.64;-8.82,27.14;0,30;8.82,27.14;14.27,19.64;14.27,10.36;8.82,2.86",
+        nominal_start_ne={1: (0.0, 0.0), 2: (2.86, -8.82), 3: (10.36, -14.27), 4: (19.64, -14.27), 5: (27.14, -8.82), 6: (30.0, 0.0), 7: (27.14, 8.82), 8: (19.64, 14.27), 9: (10.36, 14.27), 10: (2.86, 8.82)},
+        intersection_ne=(15.0, 0.0),   # ring centre (routes cross at many points)
+        routes_ne={1: [(0.0, 0.0), (19.64, 14.27)], 2: [(2.86, -8.82), (27.14, -8.82)], 3: [(10.36, -14.27), (27.14, 8.82)], 4: [(19.64, -14.27), (10.36, -14.27)], 5: [(27.14, -8.82), (10.36, 14.27)], 6: [(30.0, 0.0), (2.86, 8.82)], 7: [(27.14, 8.82), (0.0, 0.0)], 8: [(19.64, 14.27), (2.86, -8.82)], 9: [(10.36, 14.27), (19.64, -14.27)], 10: [(2.86, 8.82), (30.0, 0.0)]},
+    ),
+    "hct10": dict(   # Ras Al Khaimah, around both HCT campuses (real map: sim/make_world.py). Drone hub on open ground east of
+                     # the men's campus; 10 deliveries 350-780 m across the neighbourhood (stadium, mosque, homes).
+                     # Fly it with a strategic plan (ring_plan_export.py --scenario hct10); pads/goals checked with sim/world_ground.py.
+        gz_world="~/gz_worlds/hct_rak/hct_rak_px4.sdf",
+        gz_origin="-284,588,-4.5",   # Gazebo x,y,z of drone 1's pad; every other position is relative to it
+        gz_pose_uav2="8,0",
+        gz_extra_poses="16,0;24,0;32,0;0,-8;8,-8;16,-8;24,-8;32,-8",
+        nominal_start_ne={1: (0, 0), 2: (0, 8), 3: (0, 16), 4: (0, 24), 5: (0, 32), 6: (-8, 0), 7: (-8, 8), 8: (-8, 16), 9: (-8, 24), 10: (-8, 32)},
+        intersection_ne=(-4.0, 16.0),   # the hub (routes cross just after take-off)
+        routes_ne={1: [(0, 0), (292.0, 734.0)], 2: [(0, 8), (-438.0, 484.0)], 3: [(0, 16), (-238.0, 284.0)], 4: [(0, 24), (-338.0, 134.0)], 5: [(0, 32), (-338.0, -216.0)], 6: [(-8, 0), (-138.0, 634.0)], 7: [(-8, 8), (132.0, 434.0)], 8: [(-8, 16), (-588.0, 284.0)], 9: [(-8, 24), (-738.0, -16.0)], 10: [(-8, 32), (-638.0, -366.0)]},
+    ),
+    "rak_ops": dict(   # RAK operations mission (sim/rak_mission.py): hct10's 9 planned deliveries (drones 1-9) + drone 10 =
+                       # EMERGENCY medical flight from a station 290 m north of the hub to the stadium, with a priority
+                       # clearance outside the strategic plan; it meets UAV 1 head-on at 20 m (t~244 s). Fly with
+                       # --plan ~/skymind_plans/receipt_rak_ops.json -- --emergency 10
+        gz_world="~/gz_worlds/hct_rak/hct_rak_px4.sdf",
+        gz_origin="-284,588,-4.5",
+        gz_pose_uav2="8,0",
+        gz_extra_poses="16,0;24,0;32,0;0,-8;8,-8;16,-8;24,-8;100,280",
+        nominal_start_ne={1: (0, 0), 2: (0, 8), 3: (0, 16), 4: (0, 24), 5: (0, 32), 6: (-8, 0), 7: (-8, 8), 8: (-8, 16), 9: (-8, 24), 10: (280, 100)},
+        intersection_ne=(224.4, 568.4),   # where the emergency flight meets UAV 1
+        routes_ne={1: [(0, 0), (292.0, 734.0)], 2: [(0, 8), (-438.0, 484.0)], 3: [(0, 16), (-238.0, 284.0)], 4: [(0, 24), (-338.0, 134.0)], 5: [(0, 32), (-338.0, -216.0)], 6: [(-8, 0), (-138.0, 634.0)], 7: [(-8, 8), (132.0, 434.0)], 8: [(-8, 16), (-588.0, 284.0)], 9: [(-8, 24), (-738.0, -16.0)], 10: [(280, 100), (210.0, 690.0)]},
+    ),
 }
 SCENARIO = "xcross"
 NOMINAL_START_NE = SCENARIOS[SCENARIO]["nominal_start_ne"]
@@ -179,6 +209,17 @@ VEL_FF_DECLARED = False              # --vel-ff: OffboardControlMode.velocity = 
 PLAN_START_TOL_M = 1.5           # plan start must match the measured start position
 PLAN_CARROT_SPEED_MS = 4.0       # setpoint may catch up with the plan at up to this speed
 PLAN_END_TIMEOUT_S = 30.0        # after the plan ends, the drone must reach its final point within this
+
+
+def geo_offset_ne(lat0: float, lon0: float, lat: float, lon: float) -> Tuple[float, float]:
+    """North/East metres from (lat0, lon0) to (lat, lon) on the WGS-84 ellipsoid (local radii of curvature at lat0).
+    A sphere of the equatorial radius over-states North distances by ~0.5 % at 25 deg N (1.4 m over 280 m)."""
+    a, e2 = 6378137.0, 6.69437999014e-3
+    s = math.sin(math.radians(lat0))
+    w = 1.0 - e2 * s * s
+    m_rad = a * (1.0 - e2) / w ** 1.5          # meridional radius (North)
+    n_rad = a / math.sqrt(w)                     # prime-vertical radius (East)
+    return (math.radians(lat - lat0) * m_rad, math.radians(lon - lon0) * n_rad * math.cos(math.radians(lat0)))
 
 
 def plan_sample(rows, t: float):
@@ -1537,9 +1578,7 @@ class SkyMindController(Node):
         off_h = off_nom
         src_h = "nominal spawn offset"
         if u1.ref_ll is not None and u2.ref_ll is not None:
-            R = 6378137.0
-            d_n = math.radians(u2.ref_ll[0] - u1.ref_ll[0]) * R
-            d_e = math.radians(u2.ref_ll[1] - u1.ref_ll[1]) * R * math.cos(math.radians(u1.ref_ll[0]))
+            d_n, d_e = geo_offset_ne(u1.ref_ll[0], u1.ref_ll[1], u2.ref_ll[0], u2.ref_ll[1])
             start_geo = (u2.local_xyz[0] + d_n, u2.local_xyz[1] + d_e)
             err = math.hypot(start_geo[0] - nom_n, start_geo[1] - nom_e)
             if err <= OFFSET_TOLERANCE_M:
@@ -1632,14 +1671,12 @@ class SkyMindController(Node):
             self.fail("EKF global reference of Drone 1 not available - N-drone frames need geodetic origins. Not flying.")
             return False
         u1.set_frame(0.0, 0.0, 0.0)
-        R = 6378137.0
         for u in self.uavs[1:]:
             nom_n, nom_e = NOMINAL_START_NE[u.id]
             if u.ref_ll is None or u.ref_alt is None:
                 self.fail(f"EKF global reference of Drone {u.id} not available - not flying.")
                 return False
-            d_n = math.radians(u.ref_ll[0] - u1.ref_ll[0]) * R
-            d_e = math.radians(u.ref_ll[1] - u1.ref_ll[1]) * R * math.cos(math.radians(u1.ref_ll[0]))
+            d_n, d_e = geo_offset_ne(u1.ref_ll[0], u1.ref_ll[1], u.ref_ll[0], u.ref_ll[1])
             start_geo = (u.local_xyz[0] + d_n, u.local_xyz[1] + d_e)
             err = math.hypot(start_geo[0] - nom_n, start_geo[1] - nom_e)
             if err > OFFSET_TOLERANCE_M:
@@ -2768,7 +2805,7 @@ def parse_args(argv):
     p.add_argument("--plan", default=None,
                    help="strategic receipt JSON from tools/group_plan_export.py (CDP1 group planners); the drones follow "
                         "it in time instead of the scenario waypoints")
-    p.add_argument("--emergency", type=int, default=None, choices=list(range(1, 9)),
+    p.add_argument("--emergency", type=int, default=None, choices=list(range(1, 11)),
                    help="tactical layer: this drone has declared an emergency (e.g. medical) and keeps its path; "
                         "the other drone takes the full sidestep")
     p.add_argument("--virtual-traffic", action="store_true",

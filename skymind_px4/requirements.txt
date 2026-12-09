@@ -1,0 +1,44 @@
+# ==============================================================================
+# SkyMind on PX4 (skymind_px4/) - Python requirements
+# Install:  pip install -r skymind_px4/requirements.txt
+# ==============================================================================
+
+# Group modules reused from uav_deconfliction/ (airspace, quadcopter_dynamics,
+# strategic_optimizer)
+pyproj>=3.5.0
+jax>=0.4.26
+
+# Core (controller, scoreboard, city/order tools)
+numpy>=1.24.0
+matplotlib>=3.7.0
+Pillow>=9.5.0
+
+# Tests
+pytest>=7.0
+
+# Media capture / demo videos (tools/flight_media.py, order/*_video.py)
+python-xlib>=0.33
+imageio-ffmpeg>=0.4.9
+
+# Browser recording of the order website (order/record_*_demo.py)
+# After install, also run:  playwright install chromium
+playwright>=1.40
+
+# Tactical ORCA (rvo2): not on PyPI. Install Python-RVO2 from source:
+#   git clone https://github.com/sybrenstuvel/Python-RVO2.git /tmp/Python-RVO2
+#   sed -i 's/VERSION 2.8/VERSION 3.5/' /tmp/Python-RVO2/CMakeLists.txt
+#   pip install --no-build-isolation /tmp/Python-RVO2
+
+# ------------------------------------------------------------------------------
+# NOT installable with pip - system packages required for PX4 flights
+# (Ubuntu 24.04):
+#   - ROS 2 Jazzy            (rclpy, std_msgs)      apt: ros-jazzy-desktop
+#   - px4_msgs               build in a ROS 2 workspace (colcon), branch matching PX4 v1.18
+#   - PX4-Autopilot v1.18    SITL, built from source (make px4_sitl)
+#   - Gazebo Harmonic        (gz.transport13, gz.msgs10 Python bindings)
+#                            apt: gz-harmonic, python3-gz-transport13, python3-gz-msgs10
+#   - Micro XRCE-DDS Agent   built from source or snap: micro-xrce-dds-agent
+#   - QGroundControl         optional, AppImage
+# Note: rclpy and gz bindings live in the system Python, so a venv for the
+# PX4 parts must be created with --system-site-packages.
+# ------------------------------------------------------------------------------
