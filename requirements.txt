@@ -1,39 +1,113 @@
-# ==============================================================================
-# Multi-UAV Strategic & Tactical Deconfliction - Python Requirements
-# ==============================================================================
-
-# Core UTM & Multi-UAV Simulation
-numpy>=1.24.0
-scipy>=1.10.0
-matplotlib>=3.7.0
-pandas>=2.0.0
-Pillow>=9.5.0
-pygame>=2.5.0
-pyproj>=3.5.0
-pyzmq>=25.0.0
-PyYAML>=6.0
-
-# 3D Web Flight Deck & Real-Time Telemetry Streaming
-Flask>=3.0.0
-Flask-SocketIO>=5.3.0
-simple-websocket>=1.1.0
-
-# Autopilot Interface & Air Traffic Simulation
-pymavlink>=2.4.30
-bluesky-simulator>=1.1.0
-
-# Build dependencies for C++ extensions
-Cython>=3.0.0
-setuptools>=65.0.0
-wheel>=0.40.0
-
-# Tactical Collision Avoidance (ORCA / RVO2)
-# Note: Python-RVO2 requires CMake and can be installed via:
-#   git clone https://github.com/sybrenstuvel/Python-RVO2.git /tmp/Python-RVO2
-#   sed -i 's/VERSION 2.8/VERSION 3.5/' /tmp/Python-RVO2/CMakeLists.txt
-#   pip install --no-build-isolation /tmp/Python-RVO2
-
-# Strategic 4D Trajectory Optimization & Diffusion Denoising (D4orm, MPPI, CEM)
-jax>=0.4.26
-flax>=0.8.0
-
+absl-py==2.5.1
+aiofiles==25.1.0
+asttokens==3.0.2
+bidict==0.24.1
+blinker==1.9.0
+bluesky-guidata==1.0.1
+bluesky-navdata==1.0.0
+bluesky-simulator==1.1.1
+certifi==2026.7.22
+charset-normalizer==3.5.2
+click==8.5.0
+cloudpickle==3.1.2
+comm==0.2.3
+contourpy==1.4.0
+cycler==0.12.1
+Cython==3.3.0
+-e git+https://github.com/Tsegazeab3/CDP1.git@f13fd340b3c820de87e79c7fd946c23d340487f3#egg=d4orm&subdirectory=../../../../../../../../home/t/Downloads/courses/CDP1/uav_deconfliction
+debugpy==1.8.22
+etils==1.14.0
+executing==2.3.0
+fastcrc==0.5.0
+Flask==3.1.3
+Flask-SocketIO==5.6.1
+flax==0.12.10
+fonttools==4.66.1
+fsspec==2026.9.0
+h11==0.16.0
+humanize==4.16.0
+idna==3.20
+ipykernel==7.4.0
+ipython==9.18.1
+ipython_pygments_lexers==1.1.1
+itsdangerous==2.2.0
+jax==0.11.2
+jaxlib==0.11.2
+jedi==0.20.1
+Jinja2==3.1.6
+joblib==1.6.0
+jupyter_client==8.10.0
+jupyter_core==5.9.1
+kiwisolver==1.5.1
+linkify-it-py==2.2.0
+lxml==6.1.3
+markdown-it-py==4.2.0
+MarkupSafe==3.0.3
+matplotlib==3.11.2
+matplotlib-inline==0.2.2
+mdit-py-plugins==0.6.1
+mdurl==0.1.2
+ml_dtypes==0.6.0
+msgpack==1.2.3
+narwhals==2.28.0
+nest-asyncio2==1.7.4
+numpy==2.5.3
+openap==2.6.2
+opt_einsum==3.4.0
+optax==0.2.8
+orbax-checkpoint==0.12.7
+packaging==26.3
+pandas==3.0.6
+parso==0.8.7
+pexpect==4.9.0
+pillow==12.3.0
+platformdirs==4.12.2
+prometheus_client==0.26.0
+prompt_toolkit==3.0.53
+protobuf==7.36.2
+psutil==7.2.2
+ptyprocess==0.7.0
+pure_eval==0.2.4
+pyflakes==4.1.0
+pygame==2.6.1
+Pygments==2.21.0
+pymavlink==2.4.50
+PyOpenGL==3.1.10
+pyparsing==3.3.3
+pyproj==3.8.0
+PyQt6==6.11.0
+PyQt6-Qt6==6.11.2
+PyQt6-WebEngine==6.11.0
+PyQt6-WebEngine-Qt6==6.11.2
+PyQt6_sip==13.12.0
+pyrvo2 @ file:///home/t/Downloads/courses/CDP1/rvo2_build/Python-RVO2
+python-dateutil==2.9.0.post0
+python-engineio==4.14.0
+python-socketio==5.17.0
+PyYAML==6.0.3
+pyzmq==27.2.0
+requests==2.34.2
+rich==15.0.0
+scikit-learn==1.9.1
+scipy==1.18.1
+seaborn==0.13.2
+setuptools==84.0.0
+simple-websocket==1.1.0
+simplejson==4.2.0
+six==1.17.0
+stack-data==0.6.3
+tensorstore==0.1.85
+textual==8.2.8
+threadpoolctl==3.8.0
+tornado==6.6.1
+traitlets==5.16.1
+treescope==0.1.10
+typing_extensions==4.16.0
+urllib3==2.8.0
+uvloop==0.23.0
+wcwidth==0.9.4
+Werkzeug==3.1.9
+wheel==0.48.0
+wsproto==1.3.2
+zipp==4.1.1
+zmq==0.0.0

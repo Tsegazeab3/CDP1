@@ -37,3 +37,6 @@ htmlcov/
 # OS files
 .DS_Store
 Thumbs.db
+
+# Research papers (copyrighted PDFs, kept local only)
+research_papers_for_cdp1/
