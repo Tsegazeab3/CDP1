@@ -1,0 +1,80 @@
+<!doctype html><html lang="en"><head><meta charset="utf-8"><title>SkyMind - order a drone delivery</title>
+<link rel="stylesheet" href="/static/vendor/leaflet/leaflet.css"><link rel="stylesheet" href="/static/style.css">
+<script src="/static/vendor/leaflet/leaflet.js"></script><script src="/static/api.js"></script><script src="/static/map.js"></script></head><body><header></header>
+<main><div class="card" style="padding:0"><div id="map"></div></div>
+<div class="side">
+<div class="card" id="trk" style="display:none"><h2>Your delivery is in the air</h2><div id="trkv"></div></div>
+<div class="card"><h2>New delivery</h2>
+<div class="tabs"><button id="tp" class="on">1. Pickup</button><button id="td">2. Drop-off</button></div>
+<p class="hint">Type a place, or click anywhere on the map of Ras Al Khaimah (inside the dashed area).</p>
+<label>Pickup</label><input id="pu" list="pl" placeholder="e.g. Lulu hypermarket Rak or click the map">
+<label>Drop-off</label><input id="do" list="pl" placeholder="e.g. RAK Hospital or click the map"><datalist id="pl"></datalist>
+<div class="row"><div><label>Item</label><input id="it" value="Parcel"></div><div><label>Weight (kg)</label><input id="kg" type="number" value="0.5" min="0.1" max="2.5" step="0.1"></div></div>
+<label>Priority</label><select id="pr"><option value="normal">Normal</option><option value="medical">Medical (medicines, samples)</option></select>
+<p><button class="p" id="go">Place order</button></p><div id="msg"></div></div>
+<div class="card"><h2>My orders</h2><table><thead><tr><th>#</th><th>From → to</th><th>Status</th><th></th></tr></thead><tbody id="ol"></tbody></table></div>
+</div></main>
+<script>
+let M, active = "pu", sel = { pu: null, do: null };
+const colors = { pu: "#16a34a", do: "#dc2626" };
+function setTab(k) { active = k; tp.classList.toggle("on", k === "pu"); td.classList.toggle("on", k === "do"); }
+tp.onclick = () => setTab("pu"); td.onclick = () => setTab("do");
+function drawPicks() { M.L.picks.clearLayers();
+  for (const k of ["pu", "do"]) if (sel[k]) M.pick([sel[k].lat, sel[k].lon], (k === "pu" ? "Pickup: " : "Drop-off: ") + sel[k].name, colors[k]); }
+function choose(k, v) { sel[k] = v; document.getElementById(k).value = v.name; drawPicks(); if (k === "pu") setTab("do"); }
+for (const k of ["pu", "do"]) document.getElementById(k).addEventListener("change", e => {
+  const p = M.places.find(x => x.name === e.target.value); if (p) choose(k, { name: p.name, place: p.name, lat: p.lat, lon: p.lon }); });
+async function clicked(ll) {
+  const r = await api(`/api/locate?lat=${ll.lat}&lon=${ll.lng}`);
+  if (!r.ok) { L.popup().setLatLng(ll).setContent(`<b>Not possible here</b><br>${esc(r.reason)}`).openOn(M.m); return; }
+  choose(active, { name: r.name, lat: r.lat, lon: r.lon });
+  if (r.moved_m > 1) L.popup().setLatLng([r.lat, r.lon]).setContent(`Moved ${r.moved_m} m to a safe landing spot away from buildings.`).openOn(M.m);
+}
+go.onclick = async () => {
+  msg.className = "note"; msg.textContent = "Checking the airspace…";
+  if (!sel.pu || !sel.do) { msg.className = "note err"; msg.textContent = "Choose a pickup and a drop-off."; return; }
+  const loc = s => s.place || { lat: s.lat, lon: s.lon, name: s.name };
+  try {
+    const o = await api("/api/orders", { method: "POST", body: { pickup: loc(sel.pu), dropoff: loc(sel.do), item: it.value, mass_kg: +kg.value, priority: pr.value } });
+    msg.className = "note " + (o.state === "failed" ? "err" : "ok");
+    msg.innerHTML = o.state === "scheduled" ? `Order #${o.id} approved. ${esc(o.note)}` : `Order #${o.id}: ${o.state} – ${esc(o.note)}`;
+    refresh();
+  } catch (x) { msg.className = "note err"; msg.textContent = x.message; }
+};
+async function cancelOrder(id) { try { await api(`/api/orders/${id}/cancel`, { method: "POST" }); } catch (x) { alert(x.message); } refresh(); }
+let LV, orders = [];
+function remaining(f, t) {            // metres left along the approved route from the drone's position
+  const R = f.route; if (!R.length || !t) return null;
+  const d = (a, b) => L.latLng(a).distanceTo(L.latLng(b));
+  let bi = 0, bd = 1e12; R.forEach((p, i) => { const x = d(p, [t.lat, t.lon]); if (x < bd) { bd = x; bi = i; } });
+  let s = d([t.lat, t.lon], R[Math.min(bi + 1, R.length - 1)]); for (let i = bi + 1; i < R.length - 1; i++) s += d(R[i], R[i + 1]); return s; }
+function tracking(d) {
+  const tr = {}; for (const t of d.tracks) tr[t.flight_id] = t;
+  const act = d.flights.filter(f => ["activated", "nonconforming", "contingent"].includes(f.state));
+  trk.style.display = act.length ? "" : "none";
+  trkv.innerHTML = act.map(f => { const t = tr[f.id], o = orders.find(x => x.flight_id === f.id);
+    const left = remaining(f, t), eta = Math.max(0, f.arrive_at - d.t);
+    const total = (o && o.flight) ? (o.flight.arrive_at - o.flight.depart_at) : (f.arrive_at - f.depart_at);
+    const pct = Math.min(100, Math.max(0, 100 * (1 - eta / Math.max(1, total))));
+    const goingTo = f.leg === 0 && f.stops.length > 2 ? "pickup at " + shortName(f.stops[1].name) : shortName(f.stops[f.stops.length - 1].name);
+    return `<div class="kv"><b>Order</b><span>#${o ? o.id : "?"} · ${esc(o ? o.item : "")}</span><b>Drone</b><span>${esc(f.serial)}</span>
+      <b>Now</b><span>${t ? `${PHASE[t.phase] || t.phase}, ${t.alt.toFixed(0)} m high, ${t.speed.toFixed(0)} m/s` : "…"}</span>
+      <b>Heading to</b><span>${esc(goingTo)}</span>
+      <b>Arrives</b><span class="big">${f.hold ? "on hold" : eta < 60 ? Math.round(eta) + " s" : Math.floor(eta / 60) + " min " + Math.round(eta % 60) + " s"}</span>
+      ${left != null ? `<b>Distance</b><span>${(left / 1000).toFixed(2)} km to go</span>` : ""}</div>
+      <div style="background:#e2e8f0;border-radius:6px;height:8px;margin:8px 0"><div style="background:#16a34a;height:8px;border-radius:6px;width:${pct}%"></div></div>
+      ${f.state !== "activated" ? `<div class="note err">${f.state === "contingent" ? "Contact with the drone is lost for a moment – the area around it is protected." : "The drone is off its approved path; SkyMind is watching it."}</div>` : ""}`; }).join("<hr>");
+}
+async function refresh() {
+  const os = orders = await api("/api/orders"); M.L.routes.clearLayers();
+  ol.innerHTML = os.map((o, i) => { if (o.flight && o.flight.state === "accepted") M.route(o.flight, ROUTE_COLORS[i % 8]);
+    return `<tr><td>${o.id}</td><td>${esc(o.pickup.name)} → ${esc(o.dropoff.name)}<br><small class="k">${esc(o.item)}, ${o.mass_kg} kg ${o.priority === "medical" ? pill("medical") : ""}</small></td>
+    <td>${pill(o.state)}<br><small class="k">${esc(o.note || "")}${o.flight && o.state === "scheduled" ? `<br>departs ${fmtTime(o.flight.depart_at).split(", ").pop()}, arrives ${fmtTime(o.flight.arrive_at).split(", ").pop()}` : ""}</small></td>
+    <td>${["placed", "scheduled"].includes(o.state) ? `<button class="d" onclick="cancelOrder(${o.id})">Cancel</button>` : ""}</td></tr>`; }).join("")
+    || '<tr><td colspan="4" class="hint">No orders yet.</td></tr>';
+}
+(async () => { await header("Order a drone delivery"); M = new SkyMap("map"); await M.load(); placeDatalist("pl", M.places);
+  M.onClick = clicked; M.onPlace = p => choose(active, { name: p.name, place: p.name, lat: p.lat, lon: p.lon });
+  LV = new LiveLayer(M); LV.onData = tracking; LV.start(1000);
+  refresh(); setInterval(refresh, 4000); })();
+</script></body></html>

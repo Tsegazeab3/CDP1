@@ -1,0 +1,111 @@
+<!doctype html><html lang="en"><head><meta charset="utf-8"><title>SkyMind UTM - airspace authority</title>
+<link rel="stylesheet" href="/static/vendor/leaflet/leaflet.css"><link rel="stylesheet" href="/static/style.css">
+<script src="/static/vendor/leaflet/leaflet.js"></script><script src="/static/api.js"></script><script src="/static/map.js"></script></head><body><header></header>
+<main><div class="card" style="padding:0"><div id="map"></div></div>
+<div class="side">
+<div id="closed"></div>
+<div class="card"><h2>Airspace now</h2><div id="sum" class="hint">…</div>
+<p class="row" style="margin:8px 0 0"><button class="d" id="acl">Close the whole airspace</button><button class="p" id="aop" style="display:none">Re-open airspace</button></p></div>
+<div class="card"><h2>Alerts</h2><div id="alv"></div></div>
+<div class="card"><h2>Live flights</h2><table><thead><tr><th>Flight</th><th>Now</th><th>Control</th></tr></thead><tbody id="lfl"></tbody></table>
+<p class="hint">Hold = stop and hover where it is. Land now = nearest safe landing place. Return = back to where it started.
+Each command becomes a new signed approval (amendment) that the drone checks before it obeys.</p></div>
+<div class="card"><h2>Close airspace (no-fly zone)</h2>
+<div class="tabs"><button id="mc" class="on">Circle</button><button id="mp">Any shape</button></div>
+<p class="hint" id="zh">Click the centre of the zone on the map.</p>
+<label>Name</label><input id="zn" placeholder="e.g. Road accident, Al Muntasir Rd">
+<label>Reason</label><input id="zr" placeholder="e.g. Police helicopter operating">
+<div class="row"><div><label>Radius (m)</label><input id="zrad" type="number" value="200" min="10" max="20000"></div>
+<div><label>For (hours, 0 = until removed)</label><input id="zhr" type="number" value="2" min="0" max="720" step="0.5"></div></div>
+<p class="row"><button class="p" id="zgo">Close this airspace</button><button id="zclr" style="flex:0 0 auto">Clear</button></p><div id="zmsg"></div>
+<table><thead><tr><th>Zone</th><th>Until</th><th></th></tr></thead><tbody id="zl"></tbody></table></div>
+<div class="card"><h2>Flights</h2><table><thead><tr><th>Flight</th><th>Operator / drone</th><th>State</th></tr></thead><tbody id="fl"></tbody></table></div>
+<div class="card"><h2>Operators</h2><table><thead><tr><th>Name</th><th>Licence</th><th>Drones</th></tr></thead><tbody id="opl"></tbody></table>
+<details><summary class="hint">Register an operator</summary>
+<label>Company name</label><input id="on"><label>Licence number</label><input id="ol"><label>Contact</label><input id="oc">
+<div class="row"><div><label>Login username</label><input id="ou"></div><div><label>Password (8+)</label><input id="opw" type="password"></div></div>
+<p><button class="p" id="ogo">Register</button></p><div id="omsg"></div></details></div>
+<div class="card"><h2>Audit log</h2><div id="av" class="hint"></div><table><tbody id="al"></tbody></table></div>
+</div></main>
+<script>
+let M, mode = "circle", pts = [], draft = null;
+function setMode(m) { mode = m; mc.classList.toggle("on", m === "circle"); mp.classList.toggle("on", m === "poly"); clearDraft();
+  zh.textContent = m === "circle" ? "Click the centre of the zone on the map." : "Click the corners of the zone on the map (3 or more)."; }
+mc.onclick = () => setMode("circle"); mp.onclick = () => setMode("poly");
+function clearDraft() { pts = []; if (draft) M.m.removeLayer(draft); draft = null; }
+zclr.onclick = clearDraft;
+function drawDraft() { if (draft) M.m.removeLayer(draft);
+  const st = { color: "#d97706", weight: 2, fillOpacity: .2 };
+  draft = mode === "circle" ? (pts.length ? L.circle(pts[0], { radius: +zrad.value, ...st }) : null)
+    : (pts.length >= 3 ? L.polygon(pts, st) : L.polyline(pts, st));
+  if (draft) draft.addTo(M.m); }
+zrad.oninput = drawDraft;
+zgo.onclick = async () => {
+  const hrs = +zhr.value, now = serverNow();
+  const body = { name: zn.value.trim(), reason: zr.value.trim(), kind: hrs > 0 ? "temporary" : "restricted",
+    active_from: now, active_to: hrs > 0 ? now + hrs * 3600 : null };
+  if (mode === "circle") { if (!pts.length) { zmsg.className = "note err"; zmsg.textContent = "Click the centre on the map."; return; }
+    Object.assign(body, { shape: "circle", lat: pts[0][0], lon: pts[0][1], radius_m: +zrad.value }); }
+  else { if (pts.length < 3) { zmsg.className = "note err"; zmsg.textContent = "Click at least 3 corners."; return; }
+    Object.assign(body, { shape: "polygon", points: pts }); }
+  try { const r = await api("/api/zones", { method: "POST", body }); zmsg.className = "note ok";
+    const aff = (r.affected || []).map(x => `${x.flight}: ${x.action.replace("_", " ")}`).join(", ");
+    zmsg.textContent = "Zone active. New flight requests are planned around it." + (aff ? ` Flights affected now: ${aff}.` : "");
+    clearDraft(); zn.value = zr.value = ""; refresh(); }
+  catch (x) { zmsg.className = "note err"; zmsg.textContent = x.message; }
+};
+async function removeZone(id) { if (!confirm("Re-open this airspace?")) return; await api(`/api/zones/${id}`, { method: "DELETE" }); refresh(); }
+ogo.onclick = async () => {
+  try { await api("/api/operators", { method: "POST", body: { name: on.value, licence_no: ol.value, contact: oc.value, username: ou.value, password: opw.value } });
+    omsg.className = "note ok"; omsg.textContent = "Operator registered."; refresh(); }
+  catch (x) { omsg.className = "note err"; omsg.textContent = x.message; } };
+let LV;
+async function cmd(fid, action) {
+  const names = { hold: "Hold", resume: "Resume", land_now: "Land now", return: "Return" };
+  const reason = action === "resume" ? "resume" : prompt(`${names[action]} ${fid} – reason (goes into the audit log):`, action === "hold" ? "Police request" : "Safety");
+  if (reason === null) return;
+  try { await api(`/api/flights/${fid}/command`, { method: "POST", body: { action, reason } }); } catch (x) { alert(x.message); }
+  LV.poll(); refresh(); }
+acl.onclick = async () => { const r = prompt("Close the WHOLE airspace? Flying drones land at the nearest safe place, waiting flights are cancelled. Reason:", "Emergency – all drones down");
+  if (!r) return; const x = await api("/api/airspace/close", { method: "POST", body: { reason: r } });
+  alert(`Airspace closed. ${x.affected.length} flights affected.`); LV.poll(); refresh(); };
+aop.onclick = async () => { await api("/api/airspace/reopen", { method: "POST" }); LV.poll(); refresh(); };
+function liveView(d) {
+  closed.innerHTML = d.airspace_closed ? '<div class="banner">AIRSPACE CLOSED – no new flights are approved</div>' : "";
+  acl.style.display = d.airspace_closed ? "none" : ""; aop.style.display = d.airspace_closed ? "" : "none";
+  alertList(alv, d.alerts, d.events);
+  const tr = {}; for (const t of d.tracks) if (t.flight_id) tr[t.flight_id] = t;
+  const fl = d.flights.slice().sort((a, b) => (a.serial || "").startsWith("SM-V") - (b.serial || "").startsWith("SM-V")
+    || ["activated", "nonconforming", "contingent"].includes(b.state) - ["activated", "nonconforming", "contingent"].includes(a.state));
+  lfl.innerHTML = fl.map(f => { const t = tr[f.id], c = t && t.conformance;
+    const air = ["activated", "nonconforming", "contingent"].includes(f.state);
+    const now = t ? `${PHASE[t.phase] || t.phase}<br><small class="k">${t.alt.toFixed(0)} m · ${t.speed.toFixed(0)} m/s${c ? ` · ${c.lateral} m off route` : ""}</small>` : `<small class="k">departs ${fmtTime(f.depart_at).split(", ").pop()}</small>`;
+    const b = air ? (f.hold ? `<button onclick="cmd('${f.id}','resume')">Resume</button>` : `<button onclick="cmd('${f.id}','hold')">Hold</button>`) +
+      `<button class="r" onclick="cmd('${f.id}','land_now')">Land now</button><button onclick="cmd('${f.id}','return')">Return</button>` : "";
+    return `<tr><td><b>${f.id}</b> ${pill(f.state)}${f.priority !== "normal" ? pill(f.priority) : ""}<br><small class="k">${esc(f.serial)} · ${f.alt_m} m${f.amendment ? ` · amend. ${f.amendment}` : ""}<br>${f.stops.map(s => esc(shortName(s.name))).join(" → ")}</small></td>
+      <td>${now}</td><td class="btns">${b}</td></tr>`; }).join("") || '<tr><td colspan="3" class="hint">Nothing flying or waiting.</td></tr>';
+}
+async function refresh() {
+  await M.reloadZones();
+  const [zs, fs, ops, ds, au, av] = await Promise.all([api("/api/zones"), api("/api/flights?limit=50"), api("/api/operators"),
+    api("/api/drones"), api("/api/audit?limit=25"), api("/api/audit/verify")]);
+  M.drawDrones(ds, LV.keys);
+  const live = fs.filter(f => ["accepted", "activated", "nonconforming", "contingent"].includes(f.state));
+  const d = LV.data || { tracks: [] }, n = k => d.tracks.filter(t => t.source === k).length;
+  sum.innerHTML = `<b>${live.length}</b> approved / flying flights · <b>${ds.length}</b> registered drones · <b>${zs.length}</b> no-fly zones · <b>${M.places.length}</b> landing places<br>
+    On the map now: <b>${n("px4")}</b> PX4 drones (Gazebo), <b>${n("virtual")}</b> virtual drones, <b style="color:#dc2626">${n("detected")}</b> unregistered<br>
+    <small>${esc(M.geo.note)}</small>`;
+  zl.innerHTML = zs.map(z => `<tr><td>${esc(z.name)}<br><small class="k">${esc(z.reason || "")}</small></td><td><small>${z.active_to ? fmtTime(z.active_to) : z.kind === "airport" ? "permanent" : "until removed"}</small></td>
+    <td>${z.kind !== "airport" ? `<button class="d" onclick="removeZone(${z.id})">Re-open</button>` : ""}</td></tr>`).join("");
+  fl.innerHTML = fs.slice(0, 20).map(f => `<tr><td>${f.id}<br><small class="k">${(f.stops || []).map(s => esc(s.name || s)).join(" → ")}</small></td>
+    <td><small>${esc(f.serial)}</small> ${f.priority !== "normal" ? pill(f.priority) : ""}</td><td>${pill(f.state)}${f.reason ? `<br><small class="k">${esc(f.reason)}</small>` : ""}</td></tr>`).join("") || '<tr><td class="hint">No flights yet.</td></tr>';
+  opl.innerHTML = ops.map(o => `<tr><td>${esc(o.name)}</td><td>${esc(o.licence_no)}</td><td>${o.drones}</td></tr>`).join("");
+  av.innerHTML = av_ok(av);
+  al.innerHTML = au.map(a => `<tr><td><small>${fmtTime(a.t).split(", ").pop()}</small></td><td><small><b>${esc(a.kind)}</b> ${esc(a.subject)}<br>${esc(a.actor)}</small></td></tr>`).join("");
+}
+function av_ok(v) { return v.ok ? `Chain intact: ${v.entries} entries, each linked by SHA-256.` : `<b style="color:#dc2626">TAMPERING DETECTED at entry ${v.broken_at}</b>`; }
+(async () => { await header("Airspace authority – Ras Al Khaimah"); M = new SkyMap("map"); await M.load();
+  M.onClick = ll => { if (mode === "circle") pts = [[ll.lat, ll.lng]]; else pts.push([ll.lat, ll.lng]); drawDraft(); };
+  LV = new LiveLayer(M); LV.onData = liveView; LV.start(1000);
+  refresh(); setInterval(refresh, 5000); })();
+</script></body></html>

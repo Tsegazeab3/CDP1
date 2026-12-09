@@ -1,0 +1,19 @@
+<!doctype html><html lang="en"><head><meta charset="utf-8"><title>SkyMind UTM - sign in</title>
+<link rel="stylesheet" href="/static/style.css"><script src="/static/api.js"></script></head><body>
+<div class="login"><h1>SkyMind UTM</h1><p class="hint">Drone traffic management, Ras Al Khaimah</p>
+<div class="card"><form id="f"><label>Username</label><input id="u" autocomplete="username" required>
+<label>Password</label><input id="p" type="password" autocomplete="current-password" required>
+<p><button class="p" type="submit">Sign in</button></p><div id="m" class="msg"></div></form>
+<details><summary class="hint">New customer? Create an account</summary>
+<form id="r"><label>Username</label><input id="ru" required><label>Your name</label><input id="rn" required>
+<label>Password (8+ characters)</label><input id="rp" type="password" minlength="8" required>
+<p><button class="p" type="submit">Create account</button></p><div id="rm" class="msg"></div></form></details></div></div>
+<script>
+f.onsubmit = async e => { e.preventDefault(); m.className = "msg"; m.textContent = "";
+  try { await api("/api/login", { method: "POST", body: { username: u.value, password: p.value } }); location.href = "/app"; }
+  catch (x) { m.className = "msg err"; m.textContent = x.message; } };
+r.onsubmit = async e => { e.preventDefault();
+  try { await api("/api/register", { method: "POST", body: { username: ru.value, display_name: rn.value, password: rp.value } });
+        rm.className = "msg ok"; rm.textContent = "Account created. Sign in above."; u.value = ru.value; }
+  catch (x) { rm.className = "msg err"; rm.textContent = x.message; } };
+</script></body></html>

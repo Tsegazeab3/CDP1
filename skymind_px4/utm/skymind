@@ -1,0 +1,10 @@
+#!/bin/bash
+# SkyMind UTM launcher:  ./skymind            -> start the server (http://127.0.0.1:8800)
+#                        ./skymind test       -> run the automated tests
+cd "$(dirname "$0")"
+export PYTHONPATH="$PWD/vendor:$PWD"
+case "${1:-run}" in
+  test) shift; exec python3 -m pytest -q tests "$@" ;;
+  run)  shift; exec python3 -m skymind_utm.run "$@" ;;
+  *)    exec python3 -m "skymind_utm.$1" "${@:2}" ;;
+esac
