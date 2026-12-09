@@ -16,6 +16,7 @@ This folder adds the **SkyMind simulation stream** to the group repository. In i
 | Fleet studies | `scoreboard/` | Fleet scoreboard (2–20 drones), chaos city, and a PX4-like simulator from Gazebo's x500 model. |
 | Test bench | `scripts/sitl_launch.sh` and the other `scripts/` | Starts the XRCE-DDS agent, Gazebo, N PX4 instances and QGroundControl, plus the flight campaigns. |
 | Measurement | `tools/` | Gazebo ground-truth monitor, independent monitor, run analysis, flight media capture, demo video builders. |
+| SkyMind UTM | `utm/` | Airspace management for Ras Al Khaimah with three roles (authority, operator, customer). Flight requests become Ed25519-signed receipts, there is a hash-chained audit log, and live amendments (zones, holds) are pushed to six PX4 drones in Gazebo by the fleet service, which includes the tactical layer. |
 | Tests | `tests/`, `order/tests/` | 231 controller tests (unit, software-in-the-loop, 2/4/6-drone) and 14 order-platform tests. |
 
 ## Key results (Gazebo ground truth, closest pair of drones)
@@ -47,6 +48,21 @@ env -u PYTHONPATH ~/cdp1_group/.venv/bin/python skymind_px4/order/skymind_order.
 ```
 
 No flight arms without the operator typing `FLY` at the prompt.
+
+## SkyMind UTM (`utm/`)
+
+Runs on the same environment, on Ubuntu 24.04. Setup is one time: it copies the Gazebo world `skymind_rak.sdf` into PX4, installs the Python libraries into `utm/vendor` and runs the 43 tests.
+
+```bash
+cd skymind_px4/utm && ./setup.sh            # PX4_DIR / SKYMIND_ROS_WS if not ~/PX4-Autopilot, ~/skymind_ws
+sim/sim.sh start --gui                      # Gazebo + six PX4 x500 on their home pads (--qgc: QGroundControl)
+sim/services.sh start --demo-ctl /tmp/ctl.json   # UTM server + fleet service, on the simulation clock
+# open http://127.0.0.1:8800 ; accounts in utm/data/initial_credentials.txt (made on the first start)
+python3 sim/scenario.py --ctl /tmp/ctl.json  # demo: order, rogue, late, zone, hold, close (or --step <name>)
+sim/services.sh stop && sim/sim.sh stop
+```
+
+The fleet service arms and flies drones only for flights the UTM has approved (signed receipt). The database, keys and passwords are created on each PC and are not included here.
 
 ## Authorship and AI use
 

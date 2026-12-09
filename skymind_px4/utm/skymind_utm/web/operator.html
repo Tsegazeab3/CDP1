@@ -1,0 +1,60 @@
+<!doctype html><html lang="en"><head><meta charset="utf-8"><title>SkyMind UTM - operator</title>
+<link rel="stylesheet" href="/static/vendor/leaflet/leaflet.css"><link rel="stylesheet" href="/static/style.css">
+<script src="/static/vendor/leaflet/leaflet.js"></script><script src="/static/api.js"></script><script src="/static/map.js"></script></head><body><header></header>
+<main><div class="card" style="padding:0"><div id="map"></div></div>
+<div class="side">
+<div id="closed"></div>
+<div class="card"><h2>Alerts on my flights</h2><div id="alv"></div></div>
+<div class="card"><h2>My drones</h2><table><thead><tr><th></th><th>Drone</th><th>Status</th><th>At</th></tr></thead><tbody id="dl"></tbody></table></div>
+<div class="card"><h2>Request flight approval</h2>
+<p class="hint">Select a drone above. Add destinations by typing a place or clicking the map.</p>
+<div class="row"><input id="ps" list="pl" placeholder="Add a place…"><button class="p" id="add" style="flex:0 0 auto">Add</button></div><datalist id="pl"></datalist>
+<ol class="stoplist" id="sl"></ol>
+<div class="row"><div><label>Priority</label><select id="pr"><option value="normal">Normal</option><option value="medical">Medical</option></select></div>
+<div><label>Depart in (min)</label><input id="dm" type="number" value="0" min="0" max="1440"></div></div>
+<p><button class="p" id="go">Request approval</button></p><div id="msg"></div></div>
+<div class="card"><h2>My flights</h2><table><thead><tr><th>Flight</th><th>Route</th><th>State</th><th></th></tr></thead><tbody id="fl"></tbody></table></div>
+</div></main>
+<script>
+let M, LV, drones = [], drone = null, stops = [], shown = null;
+function drawStops() { M.L.picks.clearLayers();
+  sl.innerHTML = stops.map((s, i) => `<li>${esc(s.name)} <button onclick="stops.splice(${i},1);drawStops()">remove</button></li>`).join("");
+  stops.forEach((s, i) => M.pick([s.lat, s.lon], `${i + 1}. ${s.name}`, "#0891b2")); }
+add.onclick = () => { const p = M.places.find(x => x.name === ps.value); if (p) { stops.push({ name: p.name, place: p.name, lat: p.lat, lon: p.lon }); ps.value = ""; drawStops(); } };
+async function clicked(ll) {
+  const r = await api(`/api/locate?lat=${ll.lat}&lon=${ll.lng}`);
+  if (!r.ok) { L.popup().setLatLng(ll).setContent(`<b>Not possible here</b><br>${esc(r.reason)}`).openOn(M.m); return; }
+  stops.push({ name: r.name, lat: r.lat, lon: r.lon }); drawStops(); }
+go.onclick = async () => {
+  if (!drone) { msg.className = "note err"; msg.textContent = "Select a drone first."; return; }
+  if (!stops.length) { msg.className = "note err"; msg.textContent = "Add at least one destination."; return; }
+  msg.className = "note"; msg.textContent = "Checking routes, zones and all approved traffic…";
+  try {
+    const f = await api("/api/flights", { method: "POST", body: { drone_id: drone, priority: pr.value,
+      depart_at: serverNow() + 60 * (+dm.value || 0), stops: stops.map(s => s.place || { lat: s.lat, lon: s.lon, name: s.name }) } });
+    if (f.state === "accepted") { msg.className = "note ok"; msg.innerHTML = `<b>Approved ${f.id}</b>: ${f.alt_m} m altitude, departs ${fmtTime(f.depart_at)}, lands ${fmtTime(f.arrive_at)}${f.plan.delay_s ? ` (moved ${f.plan.delay_s} s later to keep separation)` : ""}.<br><small>Signed approval (Ed25519) stored.</small>`; stops = []; drawStops(); shown = f.id; }
+    else { msg.className = "note err"; msg.innerHTML = `<b>Refused ${f.id}</b>: ${esc(f.reason)}`; }
+    refresh();
+  } catch (x) { msg.className = "note err"; msg.textContent = x.message; }
+};
+async function cancelFlight(id) { const r = prompt("Reason for cancelling " + id + "?", "No longer needed"); if (!r) return;
+  try { await api(`/api/flights/${id}/cancel`, { method: "POST", body: { reason: r } }); } catch (x) { alert(x.message); } refresh(); }
+function showFlight(id) { shown = id; refresh(); }
+async function refresh() {
+  drones = await api("/api/drones"); M.drawDrones(drones, LV.keys);
+  const tr = {}; for (const t of (LV.data || { tracks: [] }).tracks) tr[t.serial] = t;
+  dl.innerHTML = drones.map(d => `<tr><td><input type="radio" name="dr" value="${d.id}" ${d.id === drone ? "checked" : ""} ${d.status !== "idle" ? "disabled" : ""}
+    onchange="drone=${d.id}"></td><td>${esc(d.serial)}<br><small class="k">${esc(d.model)}</small></td><td>${pill(d.status)}${tr[d.serial] && tr[d.serial].alt > 2 ? `<br><small class="k">${tr[d.serial].alt.toFixed(0)} m · ${tr[d.serial].speed.toFixed(0)} m/s · ${PHASE[tr[d.serial].phase] || ""}</small>` : ""}${tr[d.serial] && tr[d.serial].battery != null ? `<br><small class="k">battery ${(+tr[d.serial].battery).toFixed(0)} %</small>` : ""}</td><td><small>${esc(d.home_hub || "")}</small></td></tr>`).join("");
+  const fs = await api("/api/flights?limit=30"); M.L.routes.clearLayers();
+  fs.forEach((f, i) => { if (f.id === shown && !["accepted", "activated", "nonconforming", "contingent"].includes(f.state)) M.route(f, "#475569"); });
+  fl.innerHTML = fs.map(f => `<tr><td><a href="#" onclick="showFlight('${f.id}');return false">${f.id}</a><br><small class="k">${esc(f.serial)} ${f.priority !== "normal" ? pill(f.priority) : ""}</small></td>
+    <td><small>${(f.stops || []).map(s => esc(s.name || s)).join(" → ")}</small></td>
+    <td>${pill(f.state)}${f.alt_m ? `<br><small class="k">${f.alt_m} m, ${fmtTime(f.depart_at).split(", ").pop()}</small>` : ""}${f.reason ? `<br><small class="k">${esc(f.reason)}</small>` : ""}</td>
+    <td>${f.state === "accepted" ? `<button class="d" onclick="cancelFlight('${f.id}')">Cancel</button>` : ""}</td></tr>`).join("") || '<tr><td colspan="4" class="hint">No flights yet.</td></tr>';
+}
+(async () => { await header("Operator"); M = new SkyMap("map"); await M.load(); placeDatalist("pl", M.places);
+  M.onClick = clicked; M.onPlace = p => { stops.push({ name: p.name, place: p.name, lat: p.lat, lon: p.lon }); drawStops(); };
+  LV = new LiveLayer(M); LV.onData = d => { alertList(alv, d.alerts, d.events);
+    closed.innerHTML = d.airspace_closed ? '<div class="banner">AIRSPACE CLOSED by the authority – requests are refused</div>' : ""; };
+  LV.start(1000); refresh(); setInterval(refresh, 3000); })();
+</script></body></html>
